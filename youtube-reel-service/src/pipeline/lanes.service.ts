@@ -18,6 +18,7 @@ import { bankBrief, entityOf, FRESH_LANE_REELS, freshBrief, isSourceable, LaneVi
 import { freeDiskGb } from './media';
 import { nyDate } from '../common/time';
 import { matchTrend, SignalsService } from './signals.service';
+import { campaignLength } from './reel-length';
 
 const UPLOAD_CHECK_EVERY_MS = 45 * 60_000;
 /** A long video gets its same-day "news" reel when it is analyzed within this many hours of going up. */
@@ -206,7 +207,7 @@ export class LanesService {
       name: truncate(`Daily ${label} (${tag}): ${picks[0].title}`, 80),
       brief,
       status: 'queued',
-      settings: { targetReels: reels, minSec: 30, maxSec: 60, allowCrossVideo: true, templateName: 'default', seedVideoIds: picks.map((p) => p.youtubeId), lane: track, ...(many ? { hot: true } : {}), ...(relaxed ? { relaxed: true } : {}) },
+      settings: { targetReels: reels, ...campaignLength(this.cfg), allowCrossVideo: true, templateName: 'default', seedVideoIds: picks.map((p) => p.youtubeId), lane: track, ...(many ? { hot: true } : {}), ...(relaxed ? { relaxed: true } : {}) },
       progress: { stage: 'queued', message: `Daily ${tag} — starting` },
       log: [{ at: new Date(), level: 'info', msg: `Daily ${track} lane for ${date}: ${picks.map((p) => p.title).join(' | ')}` }],
     });

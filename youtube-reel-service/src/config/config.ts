@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import * as path from 'path';
+import { assertLengthConfig } from '../pipeline/reel-length';
 
 const bool = (def: boolean) =>
   z
@@ -99,6 +100,12 @@ const EnvSchema = z.object({
   REEL_VOICE: z.enum(['energetic', 'chipmunk', 'natural']).default('natural'),
   REEL_TRIM_PAUSES: bool(true),
   REEL_PAUSE_MIN_GAP_MS: int(450),
+  // Reel length (pipeline/reel-length.ts is the only place that reads these). 'long' = one reel of about 80-88 s for every platform (client decision
+  // 2026-11-30); 'short' = the old 30-60 s of footage. Only campaigns created AFTER a change get the new length; reels already made keep theirs.
+  REEL_LENGTH_MODE: z.enum(['short', 'long']).default('long'),
+  // Length of the FINISHED file (after pause cuts, speed-up and the ending sound). The maximum must stay below Facebook/Instagram's 90 s.
+  REEL_FINAL_MIN_SEC: int(80),
+  REEL_FINAL_MAX_SEC: int(88),
   // Measure word times on the reel's own audio (one short transcription per render) so cuts, captions and pictures sit on the voice.
   REEL_STT_REALIGN: bool(true),
   // Ending sound effect: one recorded, license-free file (assets/sfx) plays in a short tail after the last word.
@@ -197,6 +204,7 @@ export function loadConfig(): AppConfig {
     throw new Error(`Invalid reel-service environment: ${issues}`);
   }
   const env = parsed.data;
+  assertLengthConfig(env); // refuses to start when the reel length cannot work on every platform
   const assetsDir = env.REEL_ASSETS_DIR || path.resolve(__dirname, '..', '..', 'assets');
   cached = {
     ...env,

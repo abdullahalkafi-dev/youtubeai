@@ -10,8 +10,8 @@ import type { PlatformId } from './types';
 export const BREAKDOWNS = ['platform', 'shape', 'theme', 'entity', 'duration', 'weekday', 'campaign', 'voice', 'look', 'slot', 'pillar', 'track', 'signal'] as const;
 export type Breakdown = (typeof BREAKDOWNS)[number];
 
-const DURATION_BUCKETS = [0, 30, 45, 60, 1e9];
-const DURATION_LABELS = ['under 30s', '30–45s', '45–60s', 'over 60s'];
+const DURATION_BUCKETS = [0, 30, 45, 60, 75, 90, 1e9];
+const DURATION_LABELS = ['under 30s', '30–45s', '45–60s', '60–75s', '75–90s', 'over 90s'];
 const WEEKDAYS = ['', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** Roll-ups of what each post earned: by reel, platform, format, topic, length and weekday. */

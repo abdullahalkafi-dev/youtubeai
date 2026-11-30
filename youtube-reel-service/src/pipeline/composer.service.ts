@@ -16,12 +16,14 @@ import {
   buildRevisionUser,
   DIRECTOR_SYSTEM,
   DirectorSchema,
+  LONG_DIRECTOR,
   ReelPlan,
   RELAXED_DIRECTOR,
   REVISION_SYSTEM,
   RevisionSchema,
 } from '../prompts/director.prompt';
-import { buildCriticUser, CRITIC_SYSTEM, CriticReview, CriticSchema, overallScore, passesBar, RELAXED_CRITIC, worthSecondLook } from '../prompts/critic.prompt';
+import { buildCriticUser, CRITIC_SYSTEM, CriticReview, CriticSchema, LONG_CRITIC, overallScore, passesBar, RELAXED_CRITIC, worthSecondLook } from '../prompts/critic.prompt';
+import { MAX_END_TAIL_SEC, paceFromConfig } from './reel-length';
 import { buildPackagingUser, PACKAGING_SYSTEM, PackagingResult, PackagingSchema } from '../prompts/packaging.prompt';
 import { OrchestratorService } from '../queue/orchestrator.service';
 import { QueueService } from '../queue/queue.service';
@@ -116,7 +118,14 @@ export class ComposerService {
     const usage = this.orchestrator.usageSink(campaignId);
     const s = campaign.settings;
     const relaxed = !!s.relaxed; // a campaign on a video under 7 days old: relaxed opening rules (prompts), safety unchanged
-    const rules: AssembleRules = { minSec: s.minSec, maxSec: s.maxSec, allowCrossVideo: s.allowCrossVideo };
+    // Long format (campaign made after 2026-11-30): the finished file, not the footage, must land in the range (see reel-length.ts).
+    const long = typeof s.finalMaxSec === 'number' && typeof s.finalMinSec === 'number';
+    const rules: AssembleRules = {
+      minSec: s.minSec,
+      maxSec: s.maxSec,
+      allowCrossVideo: s.allowCrossVideo,
+      ...(long ? { final: { minSec: s.finalMinSec!, maxSec: s.finalMaxSec!, pace: paceFromConfig(this.cfg), tail: this.cfg.REEL_END_SFX ? MAX_END_TAIL_SEC : 0 } } : {}),
+    };
     const research = (campaign.research ?? {}) as ResearchResult;
     this.assertBudget(campaign);
 
@@ -212,16 +221,18 @@ export class ComposerService {
           const groupRefs = new Map([...momentRefs].filter(([, m]) => g.some((x) => x.m === m)));
           return this.ai.generateJson({
             task: `director:${campaignId}:r${rounds}g${gi + 1}`,
-            system: relaxed ? DIRECTOR_SYSTEM + RELAXED_DIRECTOR : DIRECTOR_SYSTEM,
+            system: DIRECTOR_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? LONG_DIRECTOR : ''),
             user: buildDirectorUser({
               brief: campaign.brief,
               targetReels: remaining,
               minSec: s.minSec,
               maxSec: s.maxSec,
+              finalMinSec: long ? s.finalMinSec : undefined,
+              finalMaxSec: long ? s.finalMaxSec : undefined,
               allowCrossVideo: s.allowCrossVideo,
               research: researchText,
               doNotRepeat,
-              material: this.materialText(materials, groupRefs, keyByYt, used),
+              material: this.materialText(materials, groupRefs, keyByYt, used, long ? LONG_CONTEXT_SEC : 0),
               requestCount: Math.max(2, Math.round((requestCount * g.length) / picked.length)),
             }),
             schema: DirectorSchema,
@@ -248,7 +259,7 @@ export class ComposerService {
 
       // ---- critic, then one revision pass for fixable ideas ----
       await this.critique(campaign, cands.filter((c) => c.asm.ok), usage);
-      const material = this.materialText(materials, momentRefs, keyByYt, used);
+      const material = this.materialText(materials, momentRefs, keyByYt, used, long ? LONG_CONTEXT_SEC : 0);
       const toRevise = cands.filter(
         (c) =>
           !c.asm.ok ||
@@ -262,11 +273,13 @@ export class ComposerService {
         try {
           const revised = await this.ai.generateJson({
             task: `revise:${campaignId}:r${rounds}`,
-            system: relaxed ? REVISION_SYSTEM + RELAXED_DIRECTOR : REVISION_SYSTEM,
+            system: REVISION_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? LONG_DIRECTOR : ''),
             user: buildRevisionUser({
               header: [
                 `Campaign brief: "${campaign.brief}"`,
-                `Duration per reel: ${s.minSec}-${s.maxSec} s. Cross-video allowed: ${s.allowCrossVideo ? 'yes' : 'no'}.`,
+                long
+                  ? `Footage per reel: ${s.minSec}-${s.maxSec} s, so the FINISHED reel is ${s.finalMinSec}-${s.finalMaxSec} s (pauses are cut and the voice sped up afterwards; ${s.finalMaxSec} s is a hard limit). Cross-video allowed: ${s.allowCrossVideo ? 'yes' : 'no'}.`
+                  : `Duration per reel: ${s.minSec}-${s.maxSec} s. Cross-video allowed: ${s.allowCrossVideo ? 'yes' : 'no'}.`,
               ].join('\n'),
               items: toRevise.map((c) => this.revisionItem(c)),
               material,
@@ -485,7 +498,7 @@ export class ComposerService {
     );
     const res = await this.ai.generateJson({
       task: `critic:${campaign._id}`,
-      system: campaign.settings?.relaxed ? CRITIC_SYSTEM + RELAXED_CRITIC : CRITIC_SYSTEM,
+      system: CRITIC_SYSTEM + (campaign.settings?.relaxed ? RELAXED_CRITIC : '') + (typeof campaign.settings?.finalMaxSec === 'number' ? LONG_CRITIC : ''),
       user: buildCriticUser(campaign.brief, blocks),
       schema: CriticSchema,
       schemaName: 'reel_reviews',
@@ -728,6 +741,8 @@ export class ComposerService {
     momentRefs: Map<string, { youtubeId: string; startLine: number; endLine: number; type: string; standalone: number; intensity: number; title: string; summary: string; hookLines: number[]; payoffLine: number; contextNeeded?: string | null }>,
     keyByYt: Map<string, string>,
     used: UsedRanges,
+    /** Long format: also show this many seconds of transcript on each side of a moment, so a story that continues past it can be built whole. */
+    contextSec = 0,
   ): string {
     const out: string[] = [];
     for (const [key, m] of materials) {
@@ -756,7 +771,7 @@ export class ComposerService {
       }
 
       const windows = mine
-        .map(([, mo]) => [Math.max(0, mo.startLine - 4), Math.min(m.lines.length - 1, mo.endLine + 3)] as [number, number])
+        .map(([, mo]) => widenWindow(m.lines, Math.max(0, mo.startLine - 4), Math.min(m.lines.length - 1, mo.endLine + 3), contextSec))
         .sort((a, b) => a[0] - b[0]);
       const merged: Array<[number, number]> = [];
       for (const w of windows) {
@@ -777,6 +792,19 @@ export class ComposerService {
 
 function pad(n: number) {
   return String(n).padStart(4, '0');
+}
+
+/** Seconds of transcript shown on each side of a mined moment in the long format (a reel needs ~95 s of footage; moments are ~50 s). */
+export const LONG_CONTEXT_SEC = 40;
+
+/** Grows the line window [a, b] until it holds `sec` seconds more transcript on each side (never past the transcript). */
+export function widenWindow(lines: Array<{ s: number; e: number }>, a: number, b: number, sec: number): [number, number] {
+  if (sec <= 0 || !lines.length) return [a, b];
+  const from = lines[a].s - sec;
+  const to = lines[b].e + sec;
+  while (a > 0 && lines[a - 1].s >= from) a--;
+  while (b < lines.length - 1 && lines[b + 1].e <= to) b++;
+  return [a, b];
 }
 
 function normaliseTags(tags: string[]): string[] {

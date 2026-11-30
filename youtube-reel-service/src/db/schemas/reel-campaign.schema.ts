@@ -24,6 +24,12 @@ export interface CampaignSettings {
   targetReels: number;
   minSec: number;
   maxSec: number;
+  /**
+   * Long format (pipeline/reel-length.ts): the range of the FINISHED file, in seconds. minSec/maxSec above are then the footage range shown to
+   * the director. Absent on every campaign made before 2026-11-30, which keeps the old footage-only check.
+   */
+  finalMinSec?: number;
+  finalMaxSec?: number;
   allowCrossVideo: boolean;
   templateName: string;
   seedVideoIds: string[]; // youtube ids the user explicitly wants used

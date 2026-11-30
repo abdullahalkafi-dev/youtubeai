@@ -127,6 +127,9 @@ export function buildDirectorUser(input: {
   targetReels: number;
   minSec: number;
   maxSec: number;
+  /** Long format: the range of the finished reel (the footage range above is then the footage to choose). */
+  finalMinSec?: number;
+  finalMaxSec?: number;
   allowCrossVideo: boolean;
   research: string;
   doNotRepeat: string[];
@@ -138,7 +141,9 @@ export function buildDirectorUser(input: {
     '# CAMPAIGN',
     `Brief: "${input.brief}"`,
     `Return up to ${input.requestCount} candidate reels (the best ${input.targetReels} will be kept after review).`,
-    `Duration per reel: ${input.minSec}-${input.maxSec} s (sweet spot ≈ ${sweet} s).`,
+    input.finalMaxSec
+      ? `Footage per reel: ${input.minSec}-${input.maxSec} s (sweet spot ≈ ${sweet} s) — the clips added up. The FINISHED reel is ${input.finalMinSec}-${input.finalMaxSec} s after pauses are cut and the voice sped up; ${input.finalMaxSec} s is a hard limit.`
+      : `Duration per reel: ${input.minSec}-${input.maxSec} s (sweet spot ≈ ${sweet} s).`,
     `Cross-video reels allowed: ${input.allowCrossVideo ? 'yes (only when clearly stronger)' : 'no'}.`,
     '',
     '# RESEARCH (what is working right now)',
@@ -155,3 +160,21 @@ export function buildDirectorUser(input: {
 export function buildRevisionUser(input: { header: string; items: string[]; material: string }): string {
   return [input.header, '', '# REELS TO REVISE', ...input.items, '', '# MATERIAL', input.material].join('\n');
 }
+
+/**
+ * Added to the director's system prompt for campaigns made in the long format (client decision 2026-11-30: one reel of about 85 seconds that
+ * every platform takes). The footage range and the finished range both appear in the user message; the code checks the finished length.
+ */
+export const LONG_DIRECTOR = `
+
+LONG FORMAT (these reels finish at about 80-88 seconds; the client's stories were being cut off at 30-40 s and felt rushed):
+- Build ONE COMPLETE STORY: setup -> build -> payoff -> close. Do not stop where a 35-second reel would stop; let the incident play out to the line
+  that lands (the verdict, the consequence, the lesson he draws from it).
+- You may join the passages on either side of a mined moment (the material shows the transcript around each moment) when the story continues
+  there. Use the whole reel for the same story: a long reel may hold 2-5 clips, but only when each cut removes a tangent or a repeat.
+- The first line still decides the reel, exactly as in rule 1. A longer reel makes the opening MORE important, not less: no slow warm-up.
+- Never fill the time with a second, different story, with a recap, or with advice that was not part of the incident. If the material only holds
+  a 50-second story, return fewer reels (never pad).
+- Length is checked on the FINISHED reel: pauses are cut and the voice is sped up after you choose, so the footage you choose is longer than the
+  finished reel. Stay inside the footage range given in the request; a reel that would finish over the maximum is rejected, never trimmed.
+- Up to 20 seconds of setup are fine when they carry the story.`;

@@ -1,5 +1,7 @@
 import type { TLine, TWord } from '../db/schemas/reel-transcript.schema';
 import type { ClipRole, ReelWord } from '../db/schemas/reel.schema';
+import { expectedFinalSec } from './reel-length';
+import type { PaceOptions } from './timeline';
 
 /** A source video prepared for composition (transcript + identity). */
 export interface Material {
@@ -37,6 +39,11 @@ export interface AssembleRules {
   minSec: number;
   maxSec: number;
   allowCrossVideo: boolean;
+  /**
+   * Long format: the FINISHED file must land in [minSec, maxSec] after pause cuts, speed-up and the ending sound. When present this is the
+   * length check (the footage range above is then only what the director is told, see pipeline/reel-length.ts).
+   */
+  final?: { minSec: number; maxSec: number; pace: PaceOptions; tail: number };
 }
 
 export interface Assembled {
@@ -45,6 +52,8 @@ export interface Assembled {
   warnings: string[];
   clips: ResolvedClip[];
   duration: number;
+  /** Long format only: the finished file's length after pause cuts, speed-up and the ending sound (see AssembleRules.final). */
+  expectedFinal?: number;
   words: ReelWord[];
   /** What the viewer hears, with ‖CUT‖ markers and reel-timeline stamps (for the critic). */
   script: string;
@@ -158,12 +167,25 @@ export function assemble(clips: PlannedClip[], materials: Map<string, Material>,
     offset += d;
   }
   const duration = r3(offset);
+  let expectedFinal: number | undefined;
 
   if (resolved.length && !errors.length) {
-    const lo = rules.minSec - 3;
-    const hi = rules.maxSec + 2;
-    if (duration < lo) errors.push(`total ${duration.toFixed(1)}s is below the ${rules.minSec}s minimum — add ~${Math.ceil(rules.minSec - duration)}s of story`);
-    if (duration > hi) errors.push(`total ${duration.toFixed(1)}s is above the ${rules.maxSec}s maximum — cut ~${Math.ceil(duration - rules.maxSec)}s`);
+    if (rules.final) {
+      const f = rules.final;
+      const finished = expectedFinalSec(resolved, words, f.pace, f.tail);
+      expectedFinal = finished;
+      const speed = f.pace.speed > 0 ? f.pace.speed : 1;
+      if (finished > f.maxSec) {
+        errors.push(`the finished reel would run ${finished.toFixed(1)}s (footage ${duration.toFixed(1)}s) but may not pass ${f.maxSec}s — cut about ${Math.ceil((finished - f.maxSec) * speed) + 1}s of footage`);
+      } else if (finished < f.minSec) {
+        errors.push(`the finished reel would run only ${finished.toFixed(1)}s (footage ${duration.toFixed(1)}s) and must reach ${f.minSec}s — add about ${Math.ceil((f.minSec - finished) * speed) + 1}s of story`);
+      }
+    } else {
+      const lo = rules.minSec - 3;
+      const hi = rules.maxSec + 2;
+      if (duration < lo) errors.push(`total ${duration.toFixed(1)}s is below the ${rules.minSec}s minimum — add ~${Math.ceil(rules.minSec - duration)}s of story`);
+      if (duration > hi) errors.push(`total ${duration.toFixed(1)}s is above the ${rules.maxSec}s maximum — cut ~${Math.ceil(duration - rules.maxSec)}s`);
+    }
 
     const firstWord = (resolved[0].material.words[resolved[0].w0]?.w || '').toLowerCase().replace(/[^a-z']/g, '');
     if (FILLER_OPENERS.has(firstWord)) warnings.push(`opens on filler word "${firstWord}"`);
@@ -177,6 +199,7 @@ export function assemble(clips: PlannedClip[], materials: Map<string, Material>,
     warnings,
     clips: resolved,
     duration,
+    expectedFinal,
     words,
     script: scriptParts.join('\n‖CUT‖\n'),
     videoKeys,

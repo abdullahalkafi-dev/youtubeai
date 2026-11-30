@@ -7,6 +7,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { CoreModule } from '../core.module';
 import { loadConfig } from '../config/config';
+import { campaignLength } from '../pipeline/reel-length';
 import { RendererService } from '../pipeline/renderer.service';
 import { parseTemplate } from '../pipeline/template';
 import { TemplateStoreService } from '../pipeline/template-store.service';
@@ -203,7 +204,7 @@ async function main() {
           name: brief.join(' ').slice(0, 80),
           brief: brief.join(' '),
           status: 'queued',
-          settings: { targetReels: Number(target) || 3, minSec: 30, maxSec: 60, allowCrossVideo: true, templateName: 'default', seedVideoIds: [] },
+          settings: { targetReels: Number(target) || 3, ...campaignLength(loadConfig()), allowCrossVideo: true, templateName: 'default', seedVideoIds: [] },
           log: [{ at: new Date(), level: 'info', msg: 'Campaign created from CLI' }],
         });
         await app.get(QueueService).campaign('research', String(c._id));

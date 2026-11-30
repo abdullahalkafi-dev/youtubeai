@@ -6,7 +6,7 @@ import { renderChannelProfile } from './channel-profile';
 export const MINING_VERSION = 'mine-v1';
 
 export const MINING_SYSTEM = `You are the senior story editor of a YouTube channel. You read the full transcript of one long-form video
-and extract EVERY passage that could become a high-retention vertical reel (30-60 seconds). You are mining raw material for the
+and extract EVERY passage that could become a high-retention vertical reel (finished reels run about 80-90 seconds). You are mining raw material for the
 "moment bank"; a different editor will later assemble final reels, possibly trimming or combining passages.
 
 ${renderChannelProfile()}
@@ -28,7 +28,9 @@ RULES
 1. Lines are numbered L0000... Use only line numbers that exist. A moment is the contiguous span startLine..endLine.
 2. Complete thought: start where the idea or story actually starts (not mid-sentence, not on "and/so/but" unless unavoidable)
    and end where it LANDS. Include the setup the moment needs; stop before the next topic.
-3. Length: usually 20-90 seconds of speech. Stories may run up to ~150 seconds if they could be condensed by an editor.
+3. Length: usually 30-110 seconds of speech. Mark a COMPLETE story as ONE moment from its first line to the line where it lands, even when that
+   is 100-150 seconds: the editor condenses it to the reel length (a story cut in two is two moments nobody can use). Do not split a story
+   into pieces just to keep each piece short.
 4. hookLines: 1-3 line numbers (inside or right next to the moment) that could open a reel and stop a scroller in the first 2 seconds:
    complete, self-contained, intriguing. Never a line that leans on context ("he did it again", "that's why").
 5. payoffLine: the line where the lesson / reveal / punchline lands.

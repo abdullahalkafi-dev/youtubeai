@@ -21,6 +21,7 @@ import { LanesService } from './lanes.service';
 import { needsEarlyBackup } from './lanes';
 import { isBrandEntity, PillarService } from './pillars.service';
 import { matchTrend, SignalsService, TREND_USABLE_HOURS, velocityShareFor } from './signals.service';
+import { campaignLength } from './reel-length';
 
 export { DAILY_TZ, nyDate };
 export const DAILY_HOUR = 4;
@@ -177,7 +178,7 @@ export class DailyService {
           brief: t.c.brief,
           status: 'queued',
           // the videos holding the passages the topic was written from are always used (Nov 1-2: the passage existed, the search missed it)
-          settings: { targetReels: Math.min(reels, this.cfg.REEL_MAX_REELS_PER_CAMPAIGN), minSec: 30, maxSec: 60, allowCrossVideo: true, templateName: 'default', seedVideoIds: t.ev.anchors ?? [] },
+          settings: { targetReels: Math.min(reels, this.cfg.REEL_MAX_REELS_PER_CAMPAIGN), ...campaignLength(this.cfg), allowCrossVideo: true, templateName: 'default', seedVideoIds: t.ev.anchors ?? [] },
           progress: { stage: 'queued', message: `Daily ${track === 'main' ? 'campaign' : 'explore part'} — starting research` },
           log: [{ at: new Date(), level: 'info', msg: `Daily ${track} topic for ${date}: ${t.c.why}` }],
         });

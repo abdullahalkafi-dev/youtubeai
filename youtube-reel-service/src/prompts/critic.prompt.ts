@@ -93,3 +93,16 @@ export function worthSecondLook(r: CriticReview, minOverall = 70): boolean {
 export function buildCriticUser(brief: string, reels: string[]): string {
   return [`CAMPAIGN BRIEF: "${brief}"`, '', ...reels].join('\n');
 }
+
+/**
+ * Added to the critic's system prompt for campaigns made in the long format (reels finish at about 80-88 s, see LONG_DIRECTOR). The script it
+ * reads is the footage; the finished reel is a little shorter.
+ */
+export const LONG_CRITIC = `
+
+LONG FORMAT (this reel finishes at about 80-88 seconds, so the story must be COMPLETE and must hold a cold viewer the whole way):
+- Judge payoff and ending strictly: a long reel that stops before the story lands, or ends on a setup for something not shown, scores payoff 5 at most.
+- retention: look for dead stretches (repeated points, a tangent, a recap, a second unrelated story). Every 15 seconds must move the story forward;
+  a slow middle scores retention 6 at most. A first line that is a warm-up scores hook 5 at most.
+- A clean cut that removes a tangent is good; a cut that makes the story jump is a flow fault. Suggest the exact line change under "revise".
+- Do not penalise length itself: 80-88 seconds is the requested size.`;

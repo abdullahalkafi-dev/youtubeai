@@ -227,8 +227,8 @@ export interface CreateCampaignInput {
   brief: string
   name?: string
   targetReels: number
-  minSec: number
-  maxSec: number
+  minSec?: number
+  maxSec?: number
   allowCrossVideo: boolean
   seedVideoIds?: string[]
 }

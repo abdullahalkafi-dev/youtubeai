@@ -7,6 +7,7 @@ import { buildFacebookCaption, fullVideoComment } from './facebook-caption';
 import { MetaTokenProvider } from './meta-token.provider';
 import { preflightChecks } from './preflight';
 import { PublisherRegistry } from './registry';
+import { PLATFORM_REEL_MAX_SEC } from '../pipeline/reel-length';
 import {
   AccountStatus,
   Issue,
@@ -46,7 +47,7 @@ const MIN_HEIGHT = 960;
  */
 const CAPABILITIES: PublisherCapabilities = {
   label: 'Facebook Reels',
-  maxDurationSec: 90,
+  maxDurationSec: PLATFORM_REEL_MAX_SEC,
   aspect: 'vertical',
   maxFileMB: 512,
   descriptionMax: 2200,

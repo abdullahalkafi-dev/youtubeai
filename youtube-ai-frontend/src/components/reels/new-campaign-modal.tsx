@@ -26,8 +26,6 @@ export function NewCampaignModal({
   const [mode, setMode] = useState<'choose' | 'topic' | 'video'>('choose')
   const [brief, setBrief] = useState('')
   const [targetReels, setTargetReels] = useState(5)
-  const [minSec, setMinSec] = useState(30)
-  const [maxSec, setMaxSec] = useState(60)
   const [allowCrossVideo, setAllowCrossVideo] = useState(true)
   const [seeds, setSeeds] = useState('')
   const [busy, setBusy] = useState(false)
@@ -45,14 +43,11 @@ export function NewCampaignModal({
     e.preventDefault()
     setError(null)
     if (brief.trim().length < 8) return setError('Describe what the reels should be about.')
-    if (maxSec < minSec + 10) return setError('Max length must be at least 10 seconds more than min length.')
     setBusy(true)
     try {
       const c = await reelsApi.createCampaign(channelId, {
         brief: brief.trim(),
         targetReels,
-        minSec,
-        maxSec,
         allowCrossVideo,
         seedVideoIds: parseSeeds(),
       })
@@ -139,14 +134,12 @@ export function NewCampaignModal({
               ))}
             </div>
             <p className="text-[11px] text-zinc-400 mt-2">
-              The system researches what is working online, finds your best videos on it, and builds hook → story → payoff reels. Topics you already covered are not repeated.
+              The system researches what is working online, finds your best videos on it, and builds hook → story → payoff reels of about 85 seconds. Topics you already covered are not repeated.
             </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3">
             <NumberField label="Reels" value={targetReels} min={1} max={10} onChange={setTargetReels} />
-            <NumberField label="Min length (s)" value={minSec} min={15} max={90} onChange={setMinSec} />
-            <NumberField label="Max length (s)" value={maxSec} min={25} max={120} onChange={setMaxSec} />
           </div>
 
           <label className="flex items-start gap-3 cursor-pointer">

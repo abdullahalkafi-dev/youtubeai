@@ -29,6 +29,7 @@ import { AnalyticsService } from '../publishing/analytics.service';
 import { ThumbnailService } from '../pipeline/thumbnail.service';
 import { UploadsService } from './uploads.service';
 import { CreateCampaignInput, PatchReelInput } from './dto';
+import { campaignLength } from '../pipeline/reel-length';
 
 const MAX_ACTIVE_CAMPAIGNS = 2;
 const MEDIA_TOKEN_TTL = '12h';
@@ -129,8 +130,8 @@ export class ReelsApiService {
       status: 'queued',
       settings: {
         targetReels: dto.targetReels,
-        minSec: dto.minSec,
-        maxSec: dto.maxSec,
+        // a length typed by the caller is kept as typed (footage seconds, old check); otherwise the configured reel length applies
+        ...(dto.minSec !== undefined && dto.maxSec !== undefined ? { minSec: dto.minSec, maxSec: dto.maxSec } : campaignLength(this.cfg)),
         allowCrossVideo: dto.allowCrossVideo,
         templateName: 'default',
         seedVideoIds: dto.seedVideoIds,
@@ -159,7 +160,7 @@ export class ReelsApiService {
       name: truncate(up.title, 80),
       brief,
       status: 'queued',
-      settings: { targetReels: target, minSec: 30, maxSec: 60, allowCrossVideo: false, templateName: 'default', seedVideoIds: [], uploadSourceId: up.sourceId },
+      settings: { targetReels: target, ...campaignLength(this.cfg), allowCrossVideo: false, templateName: 'default', seedVideoIds: [], uploadSourceId: up.sourceId },
       progress: { stage: 'queued', message: 'Preparing your uploaded video' },
       log: [{ at: new Date(), level: 'info', msg: `Campaign created from upload "${up.fileName}"` }],
     });

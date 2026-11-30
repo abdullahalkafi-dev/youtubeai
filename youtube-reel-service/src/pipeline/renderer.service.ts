@@ -22,6 +22,7 @@ import { buildFullscreenAss } from './fullscreen';
 import { LayoutAudit, LayoutService } from './layout.service';
 import { AiService } from '../ai/ai.service';
 import { EndSfx, resolveSfxFile, tailFor } from './sfx';
+import { fitToCap, paceFromConfig } from './reel-length';
 import { captionsInSilence, ClipSpan, parseSilences, realignWords } from './word-align';
 
 export interface RenderResult {
@@ -220,14 +221,7 @@ export class RendererService {
 
   /** The pace applied to every reel (env-controlled). */
   pace(): PaceOptions {
-    return {
-      speed: this.cfg.REEL_SPEED,
-      voice: this.cfg.REEL_VOICE,
-      semitones: this.cfg.REEL_PITCH_SEMITONES,
-      minGap: this.cfg.REEL_TRIM_PAUSES ? this.cfg.REEL_PAUSE_MIN_GAP_MS / 1000 : 0,
-      keep: 0.12,
-      maxSegments: 30,
-    };
+    return paceFromConfig(this.cfg); // the same definition the plan check uses (reel-length.ts)
   }
 
   /** The ending sound (one recorded file for every reel); null when switched off or the file is missing. */
@@ -306,7 +300,21 @@ export class RendererService {
       }
     }
 
-    const tl = buildTimeline(input.clips, plannedWords, basePace);
+    let tl = buildTimeline(input.clips, plannedWords, basePace);
+    // The finished file must stay under the platform limit (Facebook and Instagram refuse more than 90 s). The plan check already keeps new reels
+    // inside it; this is the last line of defence, on the real cuts: a little faster, then no ending sound, then no render at all.
+    // Reels made before the long format are far below the limit and pass through unchanged.
+    let sfx = input.sfx;
+    const fit = fitToCap((speed) => buildTimeline(input.clips, plannedWords, { ...basePace, speed }).duration, basePace.speed, sfx ? sfx.tail : 0, this.cfg.REEL_FINAL_MAX_SEC);
+    if (!fit.ok) {
+      throw new Error(`the finished reel would run ${fit.finalSec.toFixed(1)}s, over the ${this.cfg.REEL_FINAL_MAX_SEC}s limit even at ${fit.speed}x speed and without the ending sound`);
+    }
+    if (fit.speed !== basePace.speed || fit.dropSfx) {
+      this.logger.warn(`Reel would pass ${this.cfg.REEL_FINAL_MAX_SEC}s: speed ${basePace.speed} -> ${fit.speed}${fit.dropSfx ? ', ending sound left out' : ''} (finished ${fit.finalSec.toFixed(1)}s)`);
+      basePace = { ...basePace, speed: fit.speed };
+      tl = buildTimeline(input.clips, plannedWords, basePace);
+      if (fit.dropSfx) sfx = null;
+    }
     const clips = tl.segments;
     const total = tl.duration;
     const words = mapWords(plannedWords, tl);
@@ -319,7 +327,7 @@ export class RendererService {
     const fullscreen = input.look === 'fullscreen';
     fs.writeFileSync(
       path.join(dir, 'reel.ass'),
-      fullscreen ? buildFullscreenAss({ words, headline: input.headline, duration: total + (input.sfx ? input.sfx.tail : 0) }) : buildAss({ words, headline: input.headline, template, duration: total }),
+      fullscreen ? buildFullscreenAss({ words, headline: input.headline, duration: total + (sfx ? sfx.tail : 0) }) : buildAss({ words, headline: input.headline, template, duration: total }),
     );
     fs.copyFileSync(input.canvasPath, path.join(dir, 'canvas.png'));
 
@@ -347,9 +355,9 @@ export class RendererService {
         ...clipInputArgs(clips),
         '-i',
         'canvas.png',
-        ...(input.sfx ? ['-i', input.sfx.file] : []),
+        ...(sfx ? ['-i', sfx.file] : []),
         '-filter_complex',
-        renderGraph({ clips, template, canvasInputIndex: clips.length, assFile: 'reel.ass', fontsDir: 'fonts', measured, totalDuration: total, speed: tl.speed, voice: tl.voice, semitones: tl.semitones, look: input.look, fx: input.fx, sfx: input.sfx ? { inputIndex: clips.length + 1, duration: input.sfx.duration, tail: input.sfx.tail, volume: this.cfg.REEL_END_SFX_VOLUME } : null }),
+        renderGraph({ clips, template, canvasInputIndex: clips.length, assFile: 'reel.ass', fontsDir: 'fonts', measured, totalDuration: total, speed: tl.speed, voice: tl.voice, semitones: tl.semitones, look: input.look, fx: input.fx, sfx: sfx ? { inputIndex: clips.length + 1, duration: sfx.duration, tail: sfx.tail, volume: this.cfg.REEL_END_SFX_VOLUME } : null }),
         '-map',
         '[vout]',
         '-map',
@@ -397,7 +405,7 @@ export class RendererService {
     const problems: string[] = [];
     if (meta.width !== template.width || meta.height !== template.height) problems.push(`wrong size ${meta.width}x${meta.height}`);
     if (!meta.hasAudio) problems.push('no audio track');
-    const expectedTotal = total + (input.sfx ? input.sfx.tail : 0);
+    const expectedTotal = total + (sfx ? sfx.tail : 0);
     if (Math.abs(meta.duration - expectedTotal) > 1.0) problems.push(`duration ${meta.duration.toFixed(1)}s, expected ${expectedTotal.toFixed(1)}s`);
     if (problems.length) throw new Error(`Render QA failed: ${problems.join('; ')}`);
 
@@ -419,6 +427,6 @@ export class RendererService {
     const srt = path.join(dir, 'captions.srt');
     fs.writeFileSync(srt, buildSrt(words));
 
-    return { file: out, cover, srt, duration: meta.duration, width: meta.width, height: meta.height, lufs: qa.lufs, warnings, timeline: tl, fx: input.fx ?? null, realign, sfx: input.sfx ?? null };
+    return { file: out, cover, srt, duration: meta.duration, width: meta.width, height: meta.height, lufs: qa.lufs, warnings, timeline: tl, fx: input.fx ?? null, realign, sfx: sfx ?? null };
   }
 }

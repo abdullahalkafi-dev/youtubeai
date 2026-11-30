@@ -8,12 +8,14 @@ export const CreateCampaignDto = z
     brief: z.string().trim().min(8, 'Describe the campaign in a sentence (min 8 characters)').max(600),
     name: z.string().trim().max(120).optional(),
     targetReels: z.number().int().min(1).max(15).default(5),
-    minSec: z.number().int().min(15).max(90).default(30),
-    maxSec: z.number().int().min(20).max(120).default(60),
+    // optional: left out, the configured reel length applies (pipeline/reel-length.ts). When typed, footage seconds, old-style check.
+    minSec: z.number().int().min(15).max(110).optional(),
+    maxSec: z.number().int().min(20).max(130).optional(),
     allowCrossVideo: z.boolean().default(true),
     seedVideoIds: z.array(ytId).max(5).default([]),
   })
-  .refine((d) => d.maxSec >= d.minSec + 10, { message: 'Max duration must be at least 10s more than min', path: ['maxSec'] });
+  .refine((d) => (d.minSec === undefined) === (d.maxSec === undefined), { message: 'Give both the min and the max length, or neither', path: ['maxSec'] })
+  .refine((d) => d.minSec === undefined || d.maxSec === undefined || d.maxSec >= d.minSec + 10, { message: 'Max duration must be at least 10s more than min', path: ['maxSec'] });
 export type CreateCampaignInput = z.infer<typeof CreateCampaignDto>;
 
 export const PatchReelDto = z.object({
