@@ -237,3 +237,11 @@ describe('no length is written twice (the 100-here, 150-there problem)', () => {
     expect(Number(m?.[1])).toBeGreaterThanOrEqual(PLATFORM_REEL_MAX_SEC);
   });
 });
+
+describe('a reel with many pieces must not run the worker out of threads (Dec 1 2026)', () => {
+  it('the main render keeps ffmpeg filters on one thread', () => {
+    const renderer = fs.readFileSync(path.resolve(__dirname, 'renderer.service.ts'), 'utf8');
+    // the 512 process limit of the worker was hit at ~18 pieces: every scale filter started its own worker threads
+    expect(renderer).toMatch(/'-filter_complex_threads',\s*'1',\s*'-filter_complex',\s*renderGraph/);
+  });
+});

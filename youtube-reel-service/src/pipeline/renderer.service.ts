@@ -356,6 +356,11 @@ export class RendererService {
         '-i',
         'canvas.png',
         ...(sfx ? ['-i', sfx.file] : []),
+        // ONE filter thread: every scale in the graph otherwise starts its own worker threads, and a reel of ~18 pieces ran into the worker's
+        // 512 process/thread limit ("Failed to configure output pad on Parsed_scale ... Resource temporarily unavailable", Dec 1 2026: a real
+        // reel lost its full-screen look, a 160 s test could not render). Measured on that reel: 138 threads instead of 500+, same render time.
+        '-filter_complex_threads',
+        '1',
         '-filter_complex',
         renderGraph({ clips, template, canvasInputIndex: clips.length, assFile: 'reel.ass', fontsDir: 'fonts', measured, totalDuration: total, speed: tl.speed, voice: tl.voice, semitones: tl.semitones, look: input.look, fx: input.fx, sfx: sfx ? { inputIndex: clips.length + 1, duration: sfx.duration, tail: sfx.tail, volume: this.cfg.REEL_END_SFX_VOLUME } : null }),
         '-map',
