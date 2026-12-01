@@ -39,6 +39,8 @@ export interface AssembleRules {
   minSec: number;
   maxSec: number;
   allowCrossVideo: boolean;
+  /** Most clips a reel may have (default 6; a 2-3 minute reel may have more, see maxClipsFor). */
+  maxClips?: number;
   /**
    * Long format: the FINISHED file must land in [minSec, maxSec] after pause cuts, speed-up and the ending sound. When present this is the
    * length check (the footage range above is then only what the director is told, see pipeline/reel-length.ts).
@@ -101,7 +103,8 @@ export function assemble(clips: PlannedClip[], materials: Map<string, Material>,
   const resolved: ResolvedClip[] = [];
 
   if (!clips.length) errors.push('reel has no clips');
-  if (clips.length > 6) errors.push(`reel has ${clips.length} clips (max 6) — simplify`);
+  const maxClips = rules.maxClips ?? 6;
+  if (clips.length > maxClips) errors.push(`reel has ${clips.length} clips (max ${maxClips}) — simplify`);
 
   clips.forEach((c, i) => {
     const n = i + 1;

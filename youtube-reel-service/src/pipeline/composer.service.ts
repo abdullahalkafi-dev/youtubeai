@@ -16,14 +16,14 @@ import {
   buildRevisionUser,
   DIRECTOR_SYSTEM,
   DirectorSchema,
-  LONG_DIRECTOR,
+  longDirector,
   ReelPlan,
   RELAXED_DIRECTOR,
   REVISION_SYSTEM,
   RevisionSchema,
 } from '../prompts/director.prompt';
-import { buildCriticUser, CRITIC_SYSTEM, CriticReview, CriticSchema, LONG_CRITIC, overallScore, passesBar, RELAXED_CRITIC, worthSecondLook } from '../prompts/critic.prompt';
-import { MAX_END_TAIL_SEC, paceFromConfig } from './reel-length';
+import { buildCriticUser, CRITIC_SYSTEM, CriticReview, CriticSchema, longCritic, overallScore, passesBar, RELAXED_CRITIC, worthSecondLook } from '../prompts/critic.prompt';
+import { contextSecFor, MAX_END_TAIL_SEC, maxClipsFor, paceFromConfig } from './reel-length';
 import { buildPackagingUser, PACKAGING_SYSTEM, PackagingResult, PackagingSchema } from '../prompts/packaging.prompt';
 import { OrchestratorService } from '../queue/orchestrator.service';
 import { QueueService } from '../queue/queue.service';
@@ -55,7 +55,9 @@ const DAILY_COOLDOWN_DAYS = 30;
 const MAX_ROUNDS = 3;
 
 /** How many mined moments the director reviews in a round: a wide first look, narrower top-ups. */
-export function roundWidth(round: number, remaining: number): number {
+export function roundWidth(round: number, remaining: number, long = false): number {
+  // long format: every story comes with ~80 s of transcript on each side, so the director gets fewer stories (the prompt is about as big)
+  if (long) return round === 1 ? Math.min(36, Math.max(24, remaining * 8)) : Math.min(30, Math.max(16, remaining * 5));
   return round === 1 ? Math.min(60, Math.max(40, remaining * 9)) : Math.min(45, Math.max(20, remaining * 6));
 }
 
@@ -124,6 +126,7 @@ export class ComposerService {
       minSec: s.minSec,
       maxSec: s.maxSec,
       allowCrossVideo: s.allowCrossVideo,
+      ...(long ? { maxClips: maxClipsFor(s.finalMaxSec) } : {}),
       ...(long ? { final: { minSec: s.finalMinSec!, maxSec: s.finalMaxSec!, pace: paceFromConfig(this.cfg), tail: this.cfg.REEL_END_SFX ? MAX_END_TAIL_SEC : 0 } } : {}),
     };
     const research = (campaign.research ?? {}) as ResearchResult;
@@ -201,7 +204,7 @@ export class ComposerService {
         break;
       }
       // Round 1 shows the director a wide slice of the best moments in one go (two parallel batches), so most days finish in 1-2 rounds.
-      const k = roundWidth(rounds, remaining);
+      const k = roundWidth(rounds, remaining, long);
       const picked = this.pickDiverse(pool, k, rounds === 1 ? 3 : 4);
       picked.forEach((x) => shown.add(String(x.m._id)));
       const momentRefs = new Map<string, (typeof usable)[number]>();
@@ -221,7 +224,7 @@ export class ComposerService {
           const groupRefs = new Map([...momentRefs].filter(([, m]) => g.some((x) => x.m === m)));
           return this.ai.generateJson({
             task: `director:${campaignId}:r${rounds}g${gi + 1}`,
-            system: DIRECTOR_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? LONG_DIRECTOR : ''),
+            system: DIRECTOR_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? longDirector(s.finalMinSec!, s.finalMaxSec!) : ''),
             user: buildDirectorUser({
               brief: campaign.brief,
               targetReels: remaining,
@@ -232,7 +235,7 @@ export class ComposerService {
               allowCrossVideo: s.allowCrossVideo,
               research: researchText,
               doNotRepeat,
-              material: this.materialText(materials, groupRefs, keyByYt, used, long ? LONG_CONTEXT_SEC : 0),
+              material: this.materialText(materials, groupRefs, keyByYt, used, long ? contextSecFor(s.maxSec) : 0),
               requestCount: Math.max(2, Math.round((requestCount * g.length) / picked.length)),
             }),
             schema: DirectorSchema,
@@ -259,7 +262,7 @@ export class ComposerService {
 
       // ---- critic, then one revision pass for fixable ideas ----
       await this.critique(campaign, cands.filter((c) => c.asm.ok), usage);
-      const material = this.materialText(materials, momentRefs, keyByYt, used, long ? LONG_CONTEXT_SEC : 0);
+      const material = this.materialText(materials, momentRefs, keyByYt, used, long ? contextSecFor(s.maxSec) : 0);
       const toRevise = cands.filter(
         (c) =>
           !c.asm.ok ||
@@ -273,7 +276,7 @@ export class ComposerService {
         try {
           const revised = await this.ai.generateJson({
             task: `revise:${campaignId}:r${rounds}`,
-            system: REVISION_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? LONG_DIRECTOR : ''),
+            system: REVISION_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? longDirector(s.finalMinSec!, s.finalMaxSec!) : ''),
             user: buildRevisionUser({
               header: [
                 `Campaign brief: "${campaign.brief}"`,
@@ -498,7 +501,7 @@ export class ComposerService {
     );
     const res = await this.ai.generateJson({
       task: `critic:${campaign._id}`,
-      system: CRITIC_SYSTEM + (campaign.settings?.relaxed ? RELAXED_CRITIC : '') + (typeof campaign.settings?.finalMaxSec === 'number' ? LONG_CRITIC : ''),
+      system: CRITIC_SYSTEM + (campaign.settings?.relaxed ? RELAXED_CRITIC : '') + (typeof campaign.settings?.finalMaxSec === 'number' ? longCritic(campaign.settings.finalMinSec ?? 0, campaign.settings.finalMaxSec) : ''),
       user: buildCriticUser(campaign.brief, blocks),
       schema: CriticSchema,
       schemaName: 'reel_reviews',
@@ -732,7 +735,7 @@ export class ComposerService {
   }
 
   private reelText(c: Candidate): string {
-    return [c.plan.concept, c.plan.hookText, c.plan.payoffText, c.asm.clips.map((x) => x.text).join(' ').slice(0, 2000)].join('\n');
+    return [c.plan.concept, c.plan.hookText, c.plan.payoffText, c.asm.clips.map((x) => x.text).join(' ').slice(0, 4000)].join('\n');
   }
 
   /** Per video: mined moments + merged transcript windows around them, plus already-used ranges as line ids. */
@@ -793,9 +796,6 @@ export class ComposerService {
 function pad(n: number) {
   return String(n).padStart(4, '0');
 }
-
-/** Seconds of transcript shown on each side of a mined moment in the long format (a reel needs ~95 s of footage; moments are ~50 s). */
-export const LONG_CONTEXT_SEC = 40;
 
 /** Grows the line window [a, b] until it holds `sec` seconds more transcript on each side (never past the transcript). */
 export function widenWindow(lines: Array<{ s: number; e: number }>, a: number, b: number, sec: number): [number, number] {

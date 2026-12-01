@@ -61,7 +61,8 @@ const EnvSchema = z.object({
   FFMPEG_BIN: str('ffmpeg'),
   FFPROBE_BIN: str('ffprobe'),
 
-  REEL_RENDER_CONCURRENCY: int(2),
+  // One render at a time: a 175 s reel peaks near 4 GB of the worker's 6 GB (measured Dec 1 2026), so two together can be killed for memory.
+  REEL_RENDER_CONCURRENCY: int(1),
   REEL_FFMPEG_THREADS: int(2),
   REEL_DOWNLOAD_CONCURRENCY: int(2),
   REEL_ANALYZE_CONCURRENCY: int(2),
@@ -91,6 +92,8 @@ const EnvSchema = z.object({
   REEL_MIN_FREE_DISK_GB: int(10),
   REEL_DOWNLOAD_DAILY_CAP: int(40),
   REEL_SOURCE_CACHE_GB: int(40),
+  // Rendered reel videos of posts older than this many days are deleted (cover, captions and the record stay). 0 = keep everything.
+  REEL_VIDEO_KEEP_DAYS: int(90),
   // Pace: pauses inside clips are cut, then the reel is sped up. chipmunk = pitch rises ("Mickey Mouse" voice).
   // 1.08 plus the pause cuts is about 1.19x real speed on the host (measured); the voice itself is only time-stretched.
   REEL_SPEED: str('1.08').transform((v) => parseFloat(v)).pipe(z.number().min(1).max(1.6)),
@@ -100,12 +103,12 @@ const EnvSchema = z.object({
   REEL_VOICE: z.enum(['energetic', 'chipmunk', 'natural']).default('natural'),
   REEL_TRIM_PAUSES: bool(true),
   REEL_PAUSE_MIN_GAP_MS: int(450),
-  // Reel length (pipeline/reel-length.ts is the only place that reads these). 'long' = one reel of about 80-88 s for every platform (client decision
+  // Reel length (pipeline/reel-length.ts is the only place that reads these). 'long' = one reel of 2-3 minutes for every platform (client decision
   // 2026-11-30); 'short' = the old 30-60 s of footage. Only campaigns created AFTER a change get the new length; reels already made keep theirs.
   REEL_LENGTH_MODE: z.enum(['short', 'long']).default('long'),
-  // Length of the FINISHED file (after pause cuts, speed-up and the ending sound). The maximum must stay below Facebook/Instagram's 90 s.
-  REEL_FINAL_MIN_SEC: int(80),
-  REEL_FINAL_MAX_SEC: int(88),
+  // Length of the FINISHED file (after pause cuts, speed-up and the ending sound): 2 to 3 minutes (client decision 2026-12-01). The maximum must stay 5 s under the shortest platform limit (YouTube turns a Short of 3:00 into a normal video); the service refuses to start otherwise.
+  REEL_FINAL_MIN_SEC: int(120),
+  REEL_FINAL_MAX_SEC: int(175),
   // Measure word times on the reel's own audio (one short transcription per render) so cuts, captions and pictures sit on the voice.
   REEL_STT_REALIGN: bool(true),
   // Ending sound effect: one recorded, license-free file (assets/sfx) plays in a short tail after the last word.

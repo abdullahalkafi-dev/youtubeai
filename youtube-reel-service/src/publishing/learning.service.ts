@@ -69,7 +69,7 @@ export class LearningService {
     for (const by of SECTIONS) {
       // The review is about YouTube Shorts (its prompt says so): Facebook numbers never enter it.
       const r = await this.analytics.breakdown(channelId, by, '30d', 'youtube').catch(() => null);
-      const rows = (r?.rows ?? []).filter((x) => x.posts >= MIN_POSTS_FOR_CLAIM).map((x) => ({ key: x.key, posts: x.posts, avgViews: x.avgViews, avgViewPct: x.avgViewPct }));
+      const rows = (r?.rows ?? []).filter((x) => x.posts >= MIN_POSTS_FOR_CLAIM).map((x) => ({ key: x.key, posts: x.posts, avgViews: x.avgViews, avgViewPct: x.avgViewPct, avgWatchSec: x.avgWatchSec ?? null }));
       if (rows.length >= 2) tables[by] = rows; // a single group has nothing to compare against
     }
     const total = await this.posts.countDocuments({ channelId: cid, platform: 'youtube', status: 'published', publishedAt: { $gte: new Date(Date.now() - 30 * 86_400_000) } });
@@ -80,14 +80,16 @@ export class LearningService {
 
     const res = await this.ai.generateJson({
       task: `weekly-review:${channelId}:${weekOf}`,
-      system: `You write the weekly "what worked" review for a YouTube Shorts channel from tables of its own results (last 30 days, average views per post and average % viewed).
+      system: `You write the weekly "what worked" review for a YouTube Shorts channel from tables of its own results (last 30 days, average views per post, average % viewed and average seconds watched per view).
 Rules, all strict: use ONLY the numbers in the tables; every finding names the groups compared and quotes their numbers and post counts; never claim more than the sample supports
 (under 8 posts in a group = "low" confidence; differences under about 1.5x between groups are noise with this volume, say so instead of declaring a winner); a single viral post can distort an
 average, so prefer groups where the average is not carried by one post when the tables hint at it; prefer actions the system can take (cover a topic area more or less, change the
 mix of main and explore, shift posting times). Never suggest changing the host's voice or deleting anything. Plain language for a creator, no jargon. At most 6 findings; return an
-empty list and say so in the summary when nothing is clear yet.`,
+empty list and say so in the summary when nothing is clear yet.
+Reels are different lengths (from about 30 seconds to almost 3 minutes) and "% viewed" falls by itself as a reel gets longer: never call a reel better or worse because of % viewed when the groups differ in length;
+compare average seconds watched instead (and views), and say which number a finding rests on.`,
       user: Object.entries(tables)
-        .map(([name, rows]) => `TABLE ${name} (group | posts | avg views | avg % viewed):\n${rows.map((r) => `- ${r.key} | ${r.posts} | ${r.avgViews} | ${r.avgViewPct ?? 'n/a'}`).join('\n')}`)
+        .map(([name, rows]) => `TABLE ${name} (group | posts | avg views | avg % viewed | avg seconds watched):\n${rows.map((r) => `- ${r.key} | ${r.posts} | ${r.avgViews} | ${r.avgViewPct ?? 'n/a'} | ${r.avgWatchSec ?? 'n/a'}`).join('\n')}`)
         .join('\n\n'),
       schema: ReviewSchema,
       schemaName: 'weekly_review',

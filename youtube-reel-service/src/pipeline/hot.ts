@@ -33,8 +33,8 @@ export const HOT_MAX_GROUP_REELS = 3;
 export const HOT_MAX_SEEDS = 5;
 /** How much of a hot score is the topic's attention rather than recency (learned: hotCheck raises it when views predict reel views). */
 export const DEFAULT_INTEREST_WEIGHT = 0.4;
-/** Strong moments one reel is assumed to use up. */
-const MOMENTS_PER_REEL = 2;
+/** Strong moments one reel is assumed to use up (a 2-3 minute reel uses about 3: reel-length.ts momentsPerReelFor). */
+export const MOMENTS_PER_REEL = 2;
 /** Each extra reel given to the same group is worth this much less (variety across stories). */
 const REPEAT_DECAY = 0.7;
 
@@ -99,7 +99,7 @@ export function hotVideos(videos: LaneVideo[], now: Date, interestWeight = DEFAU
 }
 
 /** Hot videos grouped by the person they are about; the videos of a group are cut across so the director has a real choice. */
-export function hotGroups(videos: LaneVideo[], now: Date, interestWeight = DEFAULT_INTEREST_WEIGHT): HotGroup[] {
+export function hotGroups(videos: LaneVideo[], now: Date, interestWeight = DEFAULT_INTEREST_WEIGHT, momentsPerReel = MOMENTS_PER_REEL): HotGroup[] {
   const by = new Map<string, LaneVideo[]>();
   for (const v of hotVideos(videos, now, interestWeight)) {
     const k = v.entity || v.youtubeId;
@@ -111,7 +111,7 @@ export function hotGroups(videos: LaneVideo[], now: Date, interestWeight = DEFAU
     const scores = seeds.map((v) => hotScore(v, now, interestWeight));
     const score = scores[0] + 0.25 * scores.slice(1).reduce((a, b) => a + b, 0);
     const strong = seeds.reduce((a, v) => a + v.strongMoments, 0);
-    const capacity = Math.max(1, Math.min(HOT_MAX_GROUP_REELS, seeds.reduce((a, v) => a + hotVideoCap(v), 0), Math.floor(strong / MOMENTS_PER_REEL)));
+    const capacity = Math.max(1, Math.min(HOT_MAX_GROUP_REELS, seeds.reduce((a, v) => a + hotVideoCap(v), 0), Math.floor(strong / momentsPerReel)));
     groups.push({ key, videos: seeds, score, capacity, reels: 0 });
   }
   return groups.sort((a, b) => b.score - a.score);
@@ -135,9 +135,9 @@ function allocate(all: HotGroup[], budget: number): HotGroup[] {
  * Shares `budget` reels among the hot groups: a huge story gets more reels but a second story still gets one. Empty when the hot
  * videos hold too little strong footage (HOT_MIN_SUPPLY): the day then runs the old way.
  */
-export function planHot(videos: LaneVideo[], now: Date, budget: number, interestWeight = DEFAULT_INTEREST_WEIGHT): HotGroup[] {
+export function planHot(videos: LaneVideo[], now: Date, budget: number, interestWeight = DEFAULT_INTEREST_WEIGHT, momentsPerReel = MOMENTS_PER_REEL): HotGroup[] {
   if (budget <= 0) return [];
-  const groups = hotGroups(videos, now, interestWeight);
+  const groups = hotGroups(videos, now, interestWeight, momentsPerReel);
   if (!groups.length || supply(groups) < HOT_MIN_SUPPLY) return [];
   return allocate(groups, budget);
 }
@@ -146,9 +146,9 @@ export function planHot(videos: LaneVideo[], now: Date, budget: number, interest
  * The day's hot allocation: HOT_RESERVED reels of the `target` always come from hot videos (the new-video lane's reels count), and one
  * more when something is strongly hot (STRONG_INTEREST). What this leaves goes to the topic brain.
  */
-export function planHotDay(videos: LaneVideo[], now: Date, input: { target: number; newsReels: number; interestWeight?: number }): { groups: HotGroup[]; hotTarget: number; strong: boolean } {
+export function planHotDay(videos: LaneVideo[], now: Date, input: { target: number; newsReels: number; interestWeight?: number; momentsPerReel?: number }): { groups: HotGroup[]; hotTarget: number; strong: boolean } {
   const w = input.interestWeight ?? DEFAULT_INTEREST_WEIGHT;
-  const groups = hotGroups(videos, now, w);
+  const groups = hotGroups(videos, now, w, input.momentsPerReel ?? MOMENTS_PER_REEL);
   const strong = groups.some((g) => g.videos.some((v) => interest(v, now) >= STRONG_INTEREST));
   const hotTarget = Math.min(input.target, HOT_RESERVED + (strong ? 1 : 0));
   const budget = Math.max(0, hotTarget - input.newsReels);

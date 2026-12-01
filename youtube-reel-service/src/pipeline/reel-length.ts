@@ -3,8 +3,8 @@ import { tailFor } from './sfx';
 import { buildTimeline, PaceOptions } from './timeline';
 
 /**
- * The ONE place that decides how long a reel is (client decision 2026-11-30: one reel of about 85 seconds that every platform takes, so no
- * per-platform versions are made).
+ * The ONE place that decides how long a reel is (client decisions: 2026-11-30 one reel that every platform takes, so no per-platform versions
+ * are made; 2026-12-01 that reel is 2 to 3 minutes, never reaching YouTube's 3:00 line, where a Short becomes a normal video).
  *
  * Two kinds of seconds are involved and they must never be mixed up:
  *  - FOOTAGE seconds: what the director picks from the host's video (clips added up). Pauses are cut and the voice is sped up afterwards,
@@ -16,20 +16,35 @@ import { buildTimeline, PaceOptions } from './timeline';
  * seconds), so changing this file or the environment never changes a reel that was already planned.
  */
 
-/** The shortest maximum that any platform we post to accepts: Facebook's Reels API takes 3-90 s (Meta's Reels Publishing API guide). */
-export const PLATFORM_REEL_MAX_SEC = 90;
+/**
+ * The longest file each platform takes. YouTube: a Short is a video up to 3 minutes (longer is a normal video). Facebook: Meta's Reels Publishing
+ * API guide says 3-90 s, but a real 163 s reel was accepted and published on 2026-12-01 (Meta reported length 163.46 s), so 180 s is used; 175 s itself
+ * was not tested. Instagram takes up to 15 minutes; 180 keeps one file for all.
+ */
+export const PLATFORM_LIMITS_SEC = { youtube: 180, facebook: 180, instagram: 180 } as const;
+/** The smallest of them: the one limit a reel has to respect to go everywhere. */
+export const PLATFORM_REEL_MAX_SEC = Math.min(...Object.values(PLATFORM_LIMITS_SEC));
+/** A reel's maximum stays this far under that (YouTube counts the file's own length: 180.0 s would already be a normal video). */
+export const LENGTH_SAFETY_SEC = 5;
+
+/** Seconds of transcript the director sees on each side of a mined story (a reel needs far more footage than one story holds). */
+export const contextSecFor = (footageMaxSec: number) => Math.round(footageMaxSec * 0.4);
+/** Most clips (joined passages) one reel may have: a 2-3 minute story needs a few more cuts that remove tangents. */
+export const maxClipsFor = (finalMaxSec?: number) => (finalMaxSec && finalMaxSec > 120 ? 8 : 6);
+/** Strong mined stories one reel is assumed to use up (hot-video allocation): about 50 s of speech each. */
+export const momentsPerReelFor = (finalMaxSec?: number) => (finalMaxSec && finalMaxSec > 120 ? 3 : 2);
 
 /** The longest ending sound the renderer ever adds (sfx.ts caps a sound at 2.5 s and adds 0.1 s of air). */
 export const MAX_END_TAIL_SEC = tailFor(Number.POSITIVE_INFINITY);
 
 /**
- * Share of the footage that pause cuts remove on a typical 95 s stretch of this host talking: a MEDIAN of 9% on 296 real windows from 4 videos
- * (Nov 30 2026; the mean is 14% because silent and music-only stretches of a live stream drag it up, and the gate rejects those). Used ONLY to
- * turn a finished length into the footage range shown to the director. The real finished length is always computed from the actual cuts
- * (expectedFinalSec), which matched 60 rendered reels within about 1.5 s. The ending sound is assumed at its 2.6 s maximum although the real file
- * adds 1.4 s, so the estimate runs about 1.2 s long (the safe side for the 88 s limit).
+ * Share of the footage that pause cuts remove when the host TELLS A STORY for 2-3 minutes: about 15% (Dec 1 2026: four real plans of 146-162 s of
+ * footage finished at 115-139 s, i.e. 0.72-0.87 finished seconds per footage second; on 296 random 96 s windows of 4 videos the median was 9% and the mean 14%,
+ * silent and music-only stretches of a live stream pulling it up). Used ONLY to turn a finished length into the footage range shown to the director.
+ * The real finished length is always computed from the actual cuts (expectedFinalSec), which matched 60 rendered reels within about 1.5 s. The ending
+ * sound is assumed at its 2.6 s maximum although the real file adds 1.4 s, so the estimate runs about 1.2 s long (the safe side of the length limit).
  */
-export const NOMINAL_PAUSE_CUT = 0.09;
+export const NOMINAL_PAUSE_CUT = 0.14;
 
 /** The renderer may speed a reel up this far (instead of REEL_SPEED) when it would otherwise run over the limit. */
 export const MAX_RESCUE_SPEED = 1.12;
@@ -51,6 +66,11 @@ export interface CampaignLength {
   finalMaxSec?: number;
 }
 
+/** The finished range reels are made for (also what the story-mining prompt is told). */
+export function finishedRange(env: LengthEnv): { min: number; max: number } {
+  return env.REEL_LENGTH_MODE === 'short' ? { min: 30, max: 60 } : { min: env.REEL_FINAL_MIN_SEC, max: env.REEL_FINAL_MAX_SEC };
+}
+
 /** The length settings a NEW campaign is created with. */
 export function campaignLength(env: LengthEnv): CampaignLength {
   if (env.REEL_LENGTH_MODE === 'short') return { minSec: 30, maxSec: 60 };
@@ -66,8 +86,10 @@ export function campaignLength(env: LengthEnv): CampaignLength {
 
 /** Throws when the configured lengths cannot work (called when the configuration is loaded, so the service refuses to start). */
 export function assertLengthConfig(env: Pick<LengthEnv, 'REEL_FINAL_MIN_SEC' | 'REEL_FINAL_MAX_SEC'>): void {
-  if (env.REEL_FINAL_MAX_SEC >= PLATFORM_REEL_MAX_SEC) {
-    throw new Error(`REEL_FINAL_MAX_SEC (${env.REEL_FINAL_MAX_SEC}) must stay below the ${PLATFORM_REEL_MAX_SEC} s that Facebook and Instagram accept`);
+  if (env.REEL_FINAL_MAX_SEC > PLATFORM_REEL_MAX_SEC - LENGTH_SAFETY_SEC) {
+    throw new Error(
+      `REEL_FINAL_MAX_SEC (${env.REEL_FINAL_MAX_SEC}) must stay at least ${LENGTH_SAFETY_SEC} s under ${PLATFORM_REEL_MAX_SEC} s, the shortest file YouTube, Facebook and Instagram take (at ${PLATFORM_REEL_MAX_SEC} s a YouTube Short becomes a normal video)`,
+    );
   }
   if (env.REEL_FINAL_MIN_SEC < 30 || env.REEL_FINAL_MAX_SEC < env.REEL_FINAL_MIN_SEC + 5) {
     throw new Error(`REEL_FINAL_MIN_SEC (${env.REEL_FINAL_MIN_SEC}) and REEL_FINAL_MAX_SEC (${env.REEL_FINAL_MAX_SEC}) leave no usable range`);
@@ -86,8 +108,8 @@ export function paceFromConfig(env: { REEL_SPEED: number; REEL_VOICE: PaceOption
   };
 }
 
-/** Most ffmpeg inputs (clips + pause cuts) in one reel. Sound and picture stayed in step at 30; the long format needs more cuts (timeline.spec). */
-export const MAX_SEGMENTS = 40;
+/** Most ffmpeg inputs (clips + pause cuts) in one reel. Sound and picture stay in step at this many (reel-length.spec); a 2-3 minute reel needs more cuts than a 35 s one. */
+export const MAX_SEGMENTS = 60;
 
 /**
  * How long the finished file will be for these clips: the same timeline the renderer builds (pause cuts, speed-up) plus the ending sound.

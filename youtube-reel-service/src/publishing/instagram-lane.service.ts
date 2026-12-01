@@ -214,8 +214,12 @@ export class InstagramLaneService implements OnModuleInit {
     const ids = [...new Set(yt.map((p) => String(p.reelId)))];
     const onIg = ids.length ? await this.posts.find({ reelId: { $in: ids.map((i) => new Types.ObjectId(i)) }, platform: 'instagram', status: { $nin: ['cancelled', 'failed'] } }).select('reelId').lean() : [];
     const blocked = new Set([...onIg.map((p) => String(p.reelId)), ...exclude]);
+    const lengths = new Map(
+      (ids.length ? await this.reels.find({ _id: { $in: ids.map((i) => new Types.ObjectId(i)) } }).select('durationSec').lean() : []).map((r) => [String(r._id), r.durationSec ?? null] as const),
+    );
     const rows: Array<BacklogRow & { metadata: PostMetadata; url: string | null }> = yt.map((p) => ({
       reelId: String(p.reelId),
+      durationSec: lengths.get(String(p.reelId)) ?? null,
       publishedAt: new Date(p.publishedAt as Date),
       metadata: p.metadata,
       url: p.url ?? null,

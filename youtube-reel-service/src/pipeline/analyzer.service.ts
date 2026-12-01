@@ -12,7 +12,8 @@ import { ReelCampaign, ReelCampaignDocument } from '../db/schemas/reel-campaign.
 import { ReelTranscript, ReelTranscriptDocument, TLine, TWord } from '../db/schemas/reel-transcript.schema';
 import { ReelMoment, ReelMomentDocument } from '../db/schemas/reel-moment.schema';
 import { SourceVideo, SourceVideoDocument } from '../db/schemas/shared.readonly';
-import { buildMiningUser, MINING_SYSTEM, MINING_VERSION, MiningSchema } from '../prompts/mining.prompt';
+import { buildMiningUser, miningSystem, MINING_VERSION, MiningSchema } from '../prompts/mining.prompt';
+import { finishedRange } from './reel-length';
 import { BUCKETS, StorageService } from '../storage/storage.service';
 import { OrchestratorService } from '../queue/orchestrator.service';
 import { QueueService } from '../queue/queue.service';
@@ -278,7 +279,7 @@ export class AnalyzerService {
         parts.slice(b, b + width).map(([from, to], j) =>
           this.ai.generateJson({
             task: `mining:${youtubeId}:${b + j + 1}/${parts.length}`,
-            system: MINING_SYSTEM,
+            system: miningSystem(finishedRange(this.cfg)),
             user: buildMiningUser({
               title: video?.title ?? youtubeId,
               publishedAt: video?.publishedAt ? new Date(video.publishedAt).toISOString().slice(0, 10) : undefined,

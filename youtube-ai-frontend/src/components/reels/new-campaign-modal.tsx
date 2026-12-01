@@ -134,7 +134,7 @@ export function NewCampaignModal({
               ))}
             </div>
             <p className="text-[11px] text-zinc-400 mt-2">
-              The system researches what is working online, finds your best videos on it, and builds hook → story → payoff reels of about 85 seconds. Topics you already covered are not repeated.
+              The system researches what is working online, finds your best videos on it, and builds hook → story → payoff reels, long enough (2 to 3 minutes) to tell the whole story. Topics you already covered are not repeated.
             </p>
           </div>
 

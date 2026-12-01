@@ -1,10 +1,19 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { assemble, Material } from './assembly';
-import { LONG_CONTEXT_SEC, widenWindow } from './composer.service';
+import { roundWidth, widenWindow } from './composer.service';
+import { longCritic } from '../prompts/critic.prompt';
+import { longDirector } from '../prompts/director.prompt';
+import { miningSystem } from '../prompts/mining.prompt';
 import {
   assertLengthConfig,
   campaignLength,
+  contextSecFor,
+  finishedRange,
+  LENGTH_SAFETY_SEC,
+  maxClipsFor,
+  momentsPerReelFor,
+  PLATFORM_LIMITS_SEC,
   expectedFinalSec,
   fitToCap,
   LengthEnv,
@@ -16,7 +25,7 @@ import {
 } from './reel-length';
 import { buildTimeline } from './timeline';
 
-const env: LengthEnv = { REEL_LENGTH_MODE: 'long', REEL_FINAL_MIN_SEC: 80, REEL_FINAL_MAX_SEC: 88, REEL_SPEED: 1.08, REEL_END_SFX: true };
+const env: LengthEnv = { REEL_LENGTH_MODE: 'long', REEL_FINAL_MIN_SEC: 120, REEL_FINAL_MAX_SEC: 175, REEL_SPEED: 1.08, REEL_END_SFX: true };
 const pace = paceFromConfig({ REEL_SPEED: 1.08, REEL_VOICE: 'natural', REEL_PITCH_SEMITONES: 1.5, REEL_TRIM_PAUSES: true, REEL_PAUSE_MIN_GAP_MS: 450 });
 
 /**
@@ -41,15 +50,15 @@ function talk(lines = 40): Material {
 }
 
 describe('the one place that sets the reel length', () => {
-  it('the long format asks the director for the footage that finishes at 80-88 s', () => {
+  it('the long format asks the director for the footage that finishes at 120-175 s', () => {
     const len = campaignLength(env);
-    expect(len.finalMinSec).toBe(80);
-    expect(len.finalMaxSec).toBe(88);
-    // footage seconds: (final - ending sound) / ((1 - 9% pause cuts) / speed)
-    expect(len.minSec).toBeGreaterThanOrEqual(90);
-    expect(len.minSec).toBeLessThanOrEqual(94);
-    expect(len.maxSec).toBeGreaterThanOrEqual(99);
-    expect(len.maxSec).toBeLessThanOrEqual(103);
+    expect(len.finalMinSec).toBe(120);
+    expect(len.finalMaxSec).toBe(175);
+    // footage seconds: (final - ending sound) / ((1 - 14% pause cuts) / speed)
+    expect(len.minSec).toBeGreaterThanOrEqual(144);
+    expect(len.minSec).toBeLessThanOrEqual(150);
+    expect(len.maxSec).toBeGreaterThanOrEqual(212);
+    expect(len.maxSec).toBeLessThanOrEqual(220);
   });
 
   it('short mode is exactly the old campaign (30-60 footage, no finished-length check)', () => {
@@ -63,16 +72,32 @@ describe('the one place that sets the reel length', () => {
     expect(campaignLength({ ...env, REEL_END_SFX: false }).maxSec).toBeGreaterThan(campaignLength(env).maxSec);
   });
 
-  it('the service refuses to start when a reel could be over what Facebook and Instagram take', () => {
-    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 80, REEL_FINAL_MAX_SEC: 88 })).not.toThrow();
-    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 80, REEL_FINAL_MAX_SEC: PLATFORM_REEL_MAX_SEC })).toThrow(/Facebook and Instagram/);
-    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 90, REEL_FINAL_MAX_SEC: 92 })).toThrow();
-    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 85, REEL_FINAL_MAX_SEC: 86 })).toThrow(/no usable range/);
+  it('the service refuses to start when a reel could touch the platform limit (a 3:00 Short is a normal video)', () => {
+    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 120, REEL_FINAL_MAX_SEC: 175 })).not.toThrow();
+    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 120, REEL_FINAL_MAX_SEC: PLATFORM_REEL_MAX_SEC - LENGTH_SAFETY_SEC + 1 })).toThrow(/YouTube, Facebook and Instagram/);
+    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 120, REEL_FINAL_MAX_SEC: 180 })).toThrow();
+    expect(() => assertLengthConfig({ REEL_FINAL_MIN_SEC: 170, REEL_FINAL_MAX_SEC: 172 })).toThrow(/no usable range/);
+  });
+
+  it('every platform limit comes from one table, and the safe maximum is under the smallest of them', () => {
+    expect(PLATFORM_REEL_MAX_SEC).toBe(Math.min(...Object.values(PLATFORM_LIMITS_SEC)));
+    expect(env.REEL_FINAL_MAX_SEC).toBeLessThanOrEqual(PLATFORM_REEL_MAX_SEC - LENGTH_SAFETY_SEC);
+    expect(finishedRange(env)).toEqual({ min: 120, max: 175 });
+    expect(finishedRange({ ...env, REEL_LENGTH_MODE: 'short' })).toEqual({ min: 30, max: 60 });
+  });
+
+  it('what the length changes follows the range: context, clip limit, stories per reel', () => {
+    expect(contextSecFor(campaignLength(env).maxSec)).toBeGreaterThanOrEqual(80);
+    expect(maxClipsFor(175)).toBe(8);
+    expect(maxClipsFor(88)).toBe(6);
+    expect(maxClipsFor(undefined)).toBe(6);
+    expect(momentsPerReelFor(175)).toBe(3);
+    expect(momentsPerReelFor(undefined)).toBe(2);
   });
 
   it('the plan check and the renderer use the same pace', () => {
     expect(pace.maxSegments).toBe(MAX_SEGMENTS);
-    expect(MAX_SEGMENTS).toBeGreaterThan(30);
+    expect(MAX_SEGMENTS).toBeGreaterThanOrEqual(60);
     expect(MAX_END_TAIL_SEC).toBe(2.6);
   });
 });
@@ -80,10 +105,10 @@ describe('the one place that sets the reel length', () => {
 describe('the finished length is checked on the real cuts, before anything is rendered', () => {
   const m = talk();
   const mats = new Map([[m.key, m]]);
-  const rules = { minSec: 92, maxSec: 101, allowCrossVideo: false, final: { minSec: 80, maxSec: 88, pace, tail: MAX_END_TAIL_SEC } };
+  const rules = { minSec: 147, maxSec: 217, allowCrossVideo: false, final: { minSec: 120, maxSec: 175, pace, tail: MAX_END_TAIL_SEC } };
   const clip = (a: number, b: number) => [{ video: 'V1', startLine: a, endLine: b, role: 'build' as const }];
 
-  it('a story that finishes inside 80-88 s passes, and reports its finished length', () => {
+  it('a story that finishes inside 120-175 s passes, and reports its finished length', () => {
     // find a range of lines whose finished length is inside the window
     let found: ReturnType<typeof assemble> | undefined;
     for (let b = 14; b < 40 && !found; b++) {
@@ -91,23 +116,23 @@ describe('the finished length is checked on the real cuts, before anything is re
       if (a.ok) found = a;
     }
     expect(found).toBeDefined();
-    expect(found!.expectedFinal!).toBeGreaterThanOrEqual(80);
-    expect(found!.expectedFinal!).toBeLessThanOrEqual(88);
+    expect(found!.expectedFinal!).toBeGreaterThanOrEqual(120);
+    expect(found!.expectedFinal!).toBeLessThanOrEqual(175);
     // the footage is longer than the finished reel: pauses are cut and the voice sped up
     expect(found!.duration).toBeGreaterThan(found!.expectedFinal!);
   });
 
-  it('a reel that would finish over 88 s is refused, with the number of seconds to cut in FOOTAGE seconds', () => {
+  it('a reel that would finish over 175 s is refused, with the number of seconds to cut in FOOTAGE seconds', () => {
     const a = assemble(clip(0, 39), mats, rules);
     expect(a.ok).toBe(false);
-    expect(a.errors.join(' ')).toMatch(/may not pass 88s — cut about \d+s of footage/);
-    expect(a.expectedFinal!).toBeGreaterThan(88);
+    expect(a.errors.join(' ')).toMatch(/may not pass 175s — cut about \d+s of footage/);
+    expect(a.expectedFinal!).toBeGreaterThan(175);
   });
 
   it('a reel that is too short is refused too', () => {
     const a = assemble(clip(0, 5), mats, rules);
     expect(a.ok).toBe(false);
-    expect(a.errors.join(' ')).toMatch(/must reach 80s — add about \d+s of story/);
+    expect(a.errors.join(' ')).toMatch(/must reach 120s — add about \d+s of story/);
   });
 
   it('every reel that passes is inside the platform limit, whatever lines are chosen', () => {
@@ -117,8 +142,8 @@ describe('the finished length is checked on the real cuts, before anything is re
         const r = assemble(clip(a0, b), mats, rules);
         if (!r.ok) continue;
         passed++;
-        expect(r.expectedFinal!).toBeLessThanOrEqual(88);
-        expect(r.expectedFinal!).toBeLessThan(PLATFORM_REEL_MAX_SEC);
+        expect(r.expectedFinal!).toBeLessThanOrEqual(175);
+        expect(r.expectedFinal!).toBeLessThan(PLATFORM_REEL_MAX_SEC - 1); // never on YouTube's 3:00 line
       }
     }
     expect(passed).toBeGreaterThan(10);
@@ -182,15 +207,52 @@ describe('many pause cuts keep sound and picture together', () => {
   });
 });
 
+describe('the clip limit and the stories shown per round follow the length', () => {
+  const m = talk();
+  const mats = new Map([[m.key, m]]);
+  const eight = Array.from({ length: 8 }, (_, i) => ({ video: 'V1', startLine: i * 4, endLine: i * 4 + 3, role: 'build' as const }));
+  it('a long reel may have 8 clips, an older campaign still only 6', () => {
+    expect(assemble(eight, mats, { minSec: 1, maxSec: 999, allowCrossVideo: false, maxClips: 8 }).errors.join(' ')).not.toMatch(/clips \(max/);
+    expect(assemble(eight, mats, { minSec: 1, maxSec: 999, allowCrossVideo: false }).errors.join(' ')).toMatch(/8 clips \(max 6\)/);
+  });
+  it('the director gets fewer, longer stories per round in the long format', () => {
+    expect(roundWidth(1, 3, true)).toBeLessThan(roundWidth(1, 3, false));
+    expect(roundWidth(2, 2, true)).toBeLessThan(roundWidth(2, 2, false));
+    expect(roundWidth(1, 3)).toBe(40);
+  });
+});
+
+describe('no prompt carries a length of its own', () => {
+  it('the long-format texts are built from the range they are given', () => {
+    const d = longDirector(120, 175);
+    const c = longCritic(120, 175);
+    expect(d).toMatch(/120-175 seconds/);
+    expect(c).toMatch(/120-175 seconds/);
+    expect(d).toMatch(/2-8 clips/);
+    expect(miningSystem({ min: 120, max: 175 })).toMatch(/120-175 seconds/);
+    expect(longDirector(80, 88)).toMatch(/80-88 seconds/);
+    expect(longDirector(80, 88)).toMatch(/2-6 clips/);
+  });
+  it('no prompt file has a reel length typed into it', () => {
+    const dir = path.resolve(__dirname, '..', 'prompts');
+    for (const f of fs.readdirSync(dir).filter((x) => /\.ts$/.test(x) && !/\.spec\.ts$/.test(x))) {
+      const text = fs.readFileSync(path.join(dir, f), 'utf8');
+      expect({ f, hit: /\b(80|85|120|175)\s?[-–]\s?(88|90|175)\s?(s\b|sec|seconds)/.exec(text)?.[0] ?? null }).toEqual({ f, hit: null });
+      expect({ f, hit: /about 85 s/.exec(text)?.[0] ?? null }).toEqual({ f, hit: null });
+    }
+  });
+});
+
 describe('the director sees the whole story around a moment, not four lines', () => {
   const lines = Array.from({ length: 100 }, (_, i) => ({ s: i * 5, e: i * 5 + 4.5 }));
   it('does nothing in the old format', () => {
     expect(widenWindow(lines, 40, 45, 0)).toEqual([40, 45]);
   });
   it('adds the seconds asked for on each side, and never leaves the transcript', () => {
-    const [a, b] = widenWindow(lines, 40, 45, LONG_CONTEXT_SEC);
-    expect(lines[40].s - lines[a].s).toBeGreaterThanOrEqual(LONG_CONTEXT_SEC - 5);
-    expect(lines[b].e - lines[45].e).toBeGreaterThanOrEqual(LONG_CONTEXT_SEC - 5);
+    const ctx = contextSecFor(campaignLength(env).maxSec);
+    const [a, b] = widenWindow(lines, 40, 45, ctx);
+    expect(lines[40].s - lines[a].s).toBeGreaterThanOrEqual(ctx - 5);
+    expect(lines[b].e - lines[45].e).toBeGreaterThanOrEqual(ctx - 5);
     expect(widenWindow(lines, 0, 2, 40)[0]).toBe(0);
     expect(widenWindow(lines, 97, 99, 40)[1]).toBe(99);
   });
@@ -223,7 +285,7 @@ describe('no length is written twice (the 100-here, 150-there problem)', () => {
   it('the platform limits come from the shared constant, and the renderer uses the shared pace', () => {
     for (const f of ['publishing/facebook.publisher.ts', 'publishing/instagram.publisher.ts']) {
       const text = read(path.join(src, f));
-      expect(text).toMatch(/maxDurationSec:\s*PLATFORM_REEL_MAX_SEC/);
+      expect(text).toMatch(/maxDurationSec:\s*PLATFORM_LIMITS_SEC\./);
       expect(text).not.toMatch(/maxDurationSec:\s*\d+/);
     }
     const renderer = read(path.join(src, 'pipeline/renderer.service.ts'));
@@ -231,10 +293,10 @@ describe('no length is written twice (the 100-here, 150-there problem)', () => {
     expect(renderer).not.toMatch(/maxSegments:\s*\d+/);
   });
 
-  it('the YouTube Shorts limit is above the length every platform takes', () => {
+  it('the YouTube limit comes from the same table', () => {
     const yt = read(path.join(src, 'publishing/youtube.publisher.ts'));
-    const m = /maxDurationSec:\s*(\d+)/.exec(yt);
-    expect(Number(m?.[1])).toBeGreaterThanOrEqual(PLATFORM_REEL_MAX_SEC);
+    expect(yt).toMatch(/maxDurationSec:\s*PLATFORM_LIMITS_SEC\.youtube/);
+    expect(PLATFORM_LIMITS_SEC.youtube).toBe(180); // a Short is a video up to 3 minutes
   });
 });
 

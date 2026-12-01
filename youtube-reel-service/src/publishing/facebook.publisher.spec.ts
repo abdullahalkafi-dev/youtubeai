@@ -159,7 +159,7 @@ describe('FacebookPublisher.publish', () => {
     expect(out.externalId).toBe('555');
     expect(out.warnings).toHaveLength(1);
     expect(out.warnings![0]).toMatch(/link comment could not be added/);
-    expect(fb.calls.filter((x) => x.url === `${GRAPH}/555/comments`)).toHaveLength(12);
+    expect(fb.calls.filter((x) => x.url === `${GRAPH}/555/comments`)).toHaveLength(30);
   });
 
   it('posts no comment when the description has no YouTube link', async () => {
@@ -344,7 +344,8 @@ describe('FacebookPublisher.preflight', () => {
     expect(run().filter((i) => i.level === 'error')).toEqual([]);
   });
   it('blocks a too-long, too-small, horizontal or unrendered reel', () => {
-    expect(codes(run({ reel: { ...reel, durationSec: 120 } }))).toContain('too_long');
+    expect(codes(run({ reel: { ...reel, durationSec: 200 } }))).toContain('too_long');
+    expect(codes(run({ reel: { ...reel, durationSec: 175 } }))).not.toContain('too_long'); // a 2-3 minute reel goes out (client decision 2026-12-01)
     expect(codes(run({ reel: { ...reel, width: 360, height: 640 } }))).toContain('resolution_low');
     expect(codes(run({ reel: { ...reel, width: 1920, height: 1080 } }))).toContain('not_vertical');
     expect(codes(run({ reel: { ...reel, hasAsset: false } }))).toContain('not_rendered');

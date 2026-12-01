@@ -7,7 +7,7 @@ import { buildFacebookCaption, fullVideoComment } from './facebook-caption';
 import { MetaTokenProvider } from './meta-token.provider';
 import { preflightChecks } from './preflight';
 import { PublisherRegistry } from './registry';
-import { PLATFORM_REEL_MAX_SEC } from '../pipeline/reel-length';
+import { PLATFORM_LIMITS_SEC } from '../pipeline/reel-length';
 import {
   AccountStatus,
   Issue,
@@ -47,7 +47,7 @@ const MIN_HEIGHT = 960;
  */
 const CAPABILITIES: PublisherCapabilities = {
   label: 'Facebook Reels',
-  maxDurationSec: PLATFORM_REEL_MAX_SEC,
+  maxDurationSec: PLATFORM_LIMITS_SEC.facebook,
   aspect: 'vertical',
   maxFileMB: 512,
   descriptionMax: 2200,
@@ -274,12 +274,12 @@ export class FacebookPublisher implements Publisher, OnModuleInit {
 
   /**
    * First comment with the clickable YouTube link. Facebook only accepts comments once the reel has finished processing
-   * (about 1.5 minutes), so this retries for up to 2 minutes. It never fails the post: a miss is returned as a warning.
+   * (measured Dec 1 2026: about 1.5 minutes for a 163 s reel, longer on a slow day), so this retries for up to 5 minutes. It never fails the post: a miss is returned as a warning.
    */
   private async addLinkComment(videoId: string, token: string, metadata: PostMetadata): Promise<string[]> {
     const message = fullVideoComment(metadata.description);
     if (!message) return [];
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
       await this.sleep(10_000);
       try {
         await this.post(`${GRAPH}/${encodeURIComponent(videoId)}/comments`, { message, access_token: token });

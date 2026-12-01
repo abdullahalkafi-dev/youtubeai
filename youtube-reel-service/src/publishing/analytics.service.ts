@@ -10,8 +10,8 @@ import type { PlatformId } from './types';
 export const BREAKDOWNS = ['platform', 'shape', 'theme', 'entity', 'duration', 'weekday', 'campaign', 'voice', 'look', 'slot', 'pillar', 'track', 'signal'] as const;
 export type Breakdown = (typeof BREAKDOWNS)[number];
 
-const DURATION_BUCKETS = [0, 30, 45, 60, 75, 90, 1e9];
-const DURATION_LABELS = ['under 30s', '30–45s', '45–60s', '60–75s', '75–90s', 'over 90s'];
+const DURATION_BUCKETS = [0, 30, 45, 60, 75, 90, 120, 150, 180, 1e9];
+const DURATION_LABELS = ['under 30s', '30–45s', '45–60s', '60–75s', '75–90s', '90–120s', '120–150s', '150–180s', 'over 180s'];
 const WEEKDAYS = ['', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** Roll-ups of what each post earned: by reel, platform, format, topic, length and weekday. */
@@ -253,6 +253,9 @@ export class AnalyticsService {
         comments: r.comments,
         watchMinutes: Math.round(r.watchMinutes),
         avgViewPct: r.avgViewPct !== null && r.avgViewPct !== undefined ? Math.round(r.avgViewPct * 10) / 10 : null,
+        // seconds watched per view (YouTube watch minutes / views): the number that CAN be compared between reels of different length,
+        // because "% viewed" falls by itself as a reel gets longer
+        avgWatchSec: r.views > 0 && r.watchMinutes > 0 ? Math.round(((r.watchMinutes * 60) / r.views) * 10) / 10 : null,
       })),
     };
   }

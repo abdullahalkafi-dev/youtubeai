@@ -20,7 +20,7 @@ export class ReelReview {
   @Prop() summary?: string;
   @Prop({ type: [Object], default: [] }) findings: ReviewFinding[];
   /** The tables the review was written from (so it can be checked). */
-  @Prop({ type: Object }) tables?: Record<string, Array<{ key: string; posts: number; avgViews: number; avgViewPct: number | null }>>;
+  @Prop({ type: Object }) tables?: Record<string, Array<{ key: string; posts: number; avgViews: number; avgViewPct: number | null; avgWatchSec?: number | null }>>;
 }
 export type ReelReviewDocument = HydratedDocument<ReelReview>;
 export const ReelReviewSchema = SchemaFactory.createForClass(ReelReview);

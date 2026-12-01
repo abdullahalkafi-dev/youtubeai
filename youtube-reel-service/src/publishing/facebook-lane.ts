@@ -107,12 +107,20 @@ export interface BacklogRow {
   publishedAt: Date;
   /** YouTube's lifetime average view percentage for the reel; null/undefined when YouTube has no usable numbers for it yet. */
   retention?: number | null;
+  /** The reel's length. A reel longer than RETENTION_COMPARE_MAX_SEC is not ranked by "% watched" (see below). */
+  durationSec?: number | null;
 }
 
 /** A reel below this share of its length watched on YouTube goes to the END of the backlog (still used once the rest is gone). */
 export const RETENTION_FLOOR_PCT = 60;
 /** Fewer YouTube views than this and the retention number is noise: the reel counts as "no numbers yet". */
 export const RETENTION_MIN_VIEWS = 300;
+/**
+ * "% watched" falls on its own as a reel gets longer (a viewer who watches 90 s of a 175 s reel scores 51%, one who watches 25 s of a 35 s reel
+ * 71%), so a longer reel must not be pushed to the back of the backlog for it. Reels longer than this are treated as "no usable numbers yet":
+ * they keep their place by date, and the ranking stays between reels of the length it was tuned on.
+ */
+export const RETENTION_COMPARE_MAX_SEC = 90;
 
 /**
  * The backlog in the order it will be used: reels with a YouTube post published inside the window, each reel once, leaving out reels
@@ -134,7 +142,8 @@ export function backlogOrder<T extends BacklogRow>(rows: T[], onFacebook: Set<st
       return true;
     });
   if (mode !== 'retention') return newestFirst;
-  const known = (r: T): r is T & { retention: number } => typeof r.retention === 'number' && Number.isFinite(r.retention);
+  const known = (r: T): r is T & { retention: number } =>
+    typeof r.retention === 'number' && Number.isFinite(r.retention) && !(typeof r.durationSec === 'number' && r.durationSec > RETENTION_COMPARE_MAX_SEC);
   const strong = newestFirst.filter((r) => known(r) && r.retention >= RETENTION_FLOOR_PCT).sort((a, b) => (b.retention as number) - (a.retention as number));
   const unknown = newestFirst.filter((r) => !known(r));
   const weak = newestFirst.filter((r) => known(r) && r.retention < RETENTION_FLOOR_PCT);

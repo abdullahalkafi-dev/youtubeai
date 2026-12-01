@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CLIP_ROLES, REEL_SHAPES } from '../db/schemas/reel.schema';
 import { renderChannelProfile } from './channel-profile';
+import { maxClipsFor } from '../pipeline/reel-length';
 
 export const DIRECTOR_VERSION = 'director-v3';
 
@@ -161,20 +162,26 @@ export function buildRevisionUser(input: { header: string; items: string[]; mate
   return [input.header, '', '# REELS TO REVISE', ...input.items, '', '# MATERIAL', input.material].join('\n');
 }
 
-/**
- * Added to the director's system prompt for campaigns made in the long format (client decision 2026-11-30: one reel of about 85 seconds that
- * every platform takes). The footage range and the finished range both appear in the user message; the code checks the finished length.
- */
-export const LONG_DIRECTOR = `
 
-LONG FORMAT (these reels finish at about 80-88 seconds; the client's stories were being cut off at 30-40 s and felt rushed):
-- Build ONE COMPLETE STORY: setup -> build -> payoff -> close. Do not stop where a 35-second reel would stop; let the incident play out to the line
-  that lands (the verdict, the consequence, the lesson he draws from it).
-- You may join the passages on either side of a mined moment (the material shows the transcript around each moment) when the story continues
-  there. Use the whole reel for the same story: a long reel may hold 2-5 clips, but only when each cut removes a tangent or a repeat.
+/**
+ * Added to the director's system prompt for campaigns made in the long format (client decisions: 2026-11-30 one reel for every platform, 2026-12-01
+ * 2 to 3 minutes). Built from the campaign's own finished range (settings.finalMinSec/finalMaxSec), so no length is typed here: change the range
+ * in reel-length.ts / the environment and this text follows. The footage range and the finished range also appear in the user message, and the
+ * code checks the finished length.
+ */
+export function longDirector(finalMinSec: number, finalMaxSec: number): string {
+  const minutes = finalMaxSec > 120;
+  const clips = maxClipsFor(finalMaxSec);
+  const setup = Math.max(15, Math.round((finalMaxSec * 0.2) / 5) * 5);
+  const beat = finalMaxSec > 120 ? 20 : 15;
+  return `
+
+LONG FORMAT (these reels finish at ${finalMinSec}-${finalMaxSec} seconds${minutes ? ', two to three minutes' : ''}; the client's stories were being cut off at 30-40 s and felt rushed):
+- Build ONE COMPLETE STORY: setup -> build -> payoff -> close. ${minutes ? 'At this length a reel is a short documentary of ONE incident: the viewer stays because the story keeps unfolding.' : ''} Do not stop where a 35-second reel would stop; let the incident play out to the line that lands (the verdict, the consequence, the lesson he draws from it).
+- You may join the passages on either side of a mined moment (the material shows the transcript around each moment) when the story continues there. A long reel may hold 2-${clips} clips, but only when each cut removes a tangent, a repeat or a stretch of chat with the audience.
 - The first line still decides the reel, exactly as in rule 1. A longer reel makes the opening MORE important, not less: no slow warm-up.
-- Never fill the time with a second, different story, with a recap, or with advice that was not part of the incident. If the material only holds
-  a 50-second story, return fewer reels (never pad).
-- Length is checked on the FINISHED reel: pauses are cut and the voice is sped up after you choose, so the footage you choose is longer than the
-  finished reel. Stay inside the footage range given in the request; a reel that would finish over the maximum is rejected, never trimmed.
-- Up to 20 seconds of setup are fine when they carry the story.`;
+- Something new must happen about every ${beat} seconds: a new detail, a turn, higher stakes, a consequence. Never repeat a point, never stall on the same beat, never read out comments or thank viewers.
+- Never fill the time with a second, different story, with a recap, or with advice that was not part of the incident. If the material only holds a story shorter than ${finalMinSec} seconds, return fewer reels (never pad).
+- Length is checked on the FINISHED reel: pauses are cut and the voice is sped up after you choose, so the footage you choose is longer than the finished reel. Stay inside the footage range given in the request; a reel that would finish over ${finalMaxSec} seconds is rejected, never trimmed (above that, platforms stop treating it as a Short).
+- Up to ${setup} seconds of setup are fine when they carry the story.`;
+}

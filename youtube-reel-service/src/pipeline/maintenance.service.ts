@@ -8,7 +8,7 @@ import { LearningService } from '../publishing/learning.service';
 import { DailyService } from './daily.service';
 import { OpsReportService } from './ops-report.service';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AppConfig, CONFIG } from '../config/config';
@@ -21,6 +21,7 @@ import { OrchestratorService } from '../queue/orchestrator.service';
 import { QueueService } from '../queue/queue.service';
 import { CampaignRunnerService } from './campaign-runner.service';
 import { removeDir } from './media';
+import { purgeOldReelVideos } from './reel-retention';
 import { MetricsService } from '../publishing/metrics.service';
 import { PublishService } from '../publishing/publish.service';
 import { YouTubeSessionService } from './youtube-session.service';
@@ -251,6 +252,7 @@ export class MaintenanceService {
     // 2) Source-video cache (LRU). Transcripts/moments/audio stay; only the large mp4 is evicted.
     const capBytes = this.cfg.REEL_SOURCE_CACHE_GB * 1024 ** 3;
     await this.cleanupUploads();
+    await this.cleanupOldReelVideos();
     const present = await this.sources.find({ videoPresent: true, kind: { $ne: 'upload' } }).sort({ lastUsedAt: 1 }).select('youtubeId videoKey sizeBytes lastUsedAt').lean();
     let total = present.reduce((n, s) => n + (s.sizeBytes ?? 0), 0);
     if (total <= capBytes) return;
@@ -264,6 +266,32 @@ export class MaintenanceService {
       await this.sources.updateOne({ youtubeId: s.youtubeId }, { $set: { videoPresent: false } });
       total -= s.sizeBytes ?? 0;
       this.logger.log(`Evicted cached source ${s.youtubeId} (${((s.sizeBytes ?? 0) / 1e6).toFixed(0)}MB)`);
+    }
+  }
+
+  /** Rendered videos of reels posted more than REEL_VIDEO_KEEP_DAYS ago (a 2-3 minute reel is ~100 MB). Never fails the clean-up. */
+  private async cleanupOldReelVideos() {
+    try {
+      const posts = this.reels.db.collection("reel_posts");
+      const n = await purgeOldReelVideos(
+        {
+          findOld: async (cutoff, limit) =>
+            (await this.reels.find({ status: 'posted', postedAt: { $lt: cutoff }, 'assets.videoKey': { $exists: true, $ne: null } }).sort({ postedAt: 1 }).limit(limit).select('assets.videoKey').lean()).map((r) => ({
+              id: String(r._id),
+              videoKey: String(r.assets?.videoKey ?? ''),
+            })),
+          hasActivePost: async (id) => (await posts.countDocuments({ reelId: new Types.ObjectId(id), status: { $in: ['queued', 'uploading', 'processing', 'scheduled', 'publishing'] } })) > 0,
+          removeVideo: (key) => this.storage.remove(BUCKETS.reels, key),
+          markPurged: async (id) => {
+            await this.reels.updateOne({ _id: id }, { $unset: { 'assets.videoKey': 1 } });
+          },
+        },
+        new Date(),
+        this.cfg.REEL_VIDEO_KEEP_DAYS,
+      );
+      if (n) this.logger.log(`Deleted the video of ${n} reel(s) posted more than ${this.cfg.REEL_VIDEO_KEEP_DAYS} days ago`);
+    } catch (err) {
+      this.logger.warn(`Old reel video clean-up skipped: ${err instanceof Error ? err.message : err}`);
     }
   }
 

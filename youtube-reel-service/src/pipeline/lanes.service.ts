@@ -18,7 +18,7 @@ import { bankBrief, entityOf, FRESH_LANE_REELS, freshBrief, isSourceable, LaneVi
 import { freeDiskGb } from './media';
 import { nyDate } from '../common/time';
 import { matchTrend, SignalsService } from './signals.service';
-import { campaignLength } from './reel-length';
+import { campaignLength, momentsPerReelFor } from './reel-length';
 
 const UPLOAD_CHECK_EVERY_MS = 45 * 60_000;
 /** A long video gets its same-day "news" reel when it is analyzed within this many hours of going up. */
@@ -245,7 +245,7 @@ export class LanesService {
         reels: existing.reduce((a, c) => a + (c.settings.targetReels ?? 0), 0),
       };
     }
-    const { groups } = planHotDay(await this.catalog(channelId), new Date(), { ...input, interestWeight: (await this.hotSettings(channelId)).interestWeight });
+    const { groups } = planHotDay(await this.catalog(channelId), new Date(), { ...input, interestWeight: (await this.hotSettings(channelId)).interestWeight, momentsPerReel: momentsPerReelFor(campaignLength(this.cfg).finalMaxSec) });
     const campaigns: Made[] = [];
     for (const g of groups) {
       const made = await this.createLane(channelId, date, userId, 'fresh', g.videos, hotBrief(g), g.reels, 'newest videos', true);
@@ -257,7 +257,7 @@ export class LanesService {
   /** What the hot allocation would do right now, without creating anything. */
   async hotPreview(channelId: Types.ObjectId, target: number, newsReels = 0) {
     const settings = await this.hotSettings(channelId);
-    const day = planHotDay(await this.catalog(channelId), new Date(), { target, newsReels, interestWeight: settings.interestWeight });
+    const day = planHotDay(await this.catalog(channelId), new Date(), { target, newsReels, interestWeight: settings.interestWeight, momentsPerReel: momentsPerReelFor(campaignLength(this.cfg).finalMaxSec) });
     return { ...day, settings };
   }
 

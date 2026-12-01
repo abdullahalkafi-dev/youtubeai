@@ -22,6 +22,7 @@ import {
   VerifyResult,
 } from './types';
 import { buildInsertBody } from './youtube-metadata';
+import { PLATFORM_LIMITS_SEC } from '../pipeline/reel-length';
 import { classifyYouTubeError, YouTubeUploader } from './youtube-uploader';
 
 const VIDEOS_URL = 'https://www.googleapis.com/youtube/v3/videos';
@@ -61,7 +62,7 @@ export class YouTubePublisher implements Publisher, OnModuleInit {
   readonly platform = 'youtube' as const;
   readonly capabilities: PublisherCapabilities = {
     label: 'YouTube Shorts',
-    maxDurationSec: 180,
+    maxDurationSec: PLATFORM_LIMITS_SEC.youtube,
     aspect: 'vertical-or-square',
     maxFileMB: 256 * 1024,
     titleMax: 100,

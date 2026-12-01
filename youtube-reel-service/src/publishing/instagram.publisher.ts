@@ -8,7 +8,7 @@ import { buildInstagramCaption } from './instagram-caption';
 import { MetaTokenProvider } from './meta-token.provider';
 import { preflightChecks } from './preflight';
 import { PublisherRegistry } from './registry';
-import { PLATFORM_REEL_MAX_SEC } from '../pipeline/reel-length';
+import { PLATFORM_LIMITS_SEC } from '../pipeline/reel-length';
 import { AccountStatus, Issue, MetricSample, PostMetadata, PublishContext, PublishError, PublishOutcome, Publisher, PublisherCapabilities, ReelFacts, VerifyResult } from './types';
 
 const GRAPH = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
@@ -29,7 +29,7 @@ const PROCESS_POLL_MS = 10_000;
  */
 const CAPABILITIES: PublisherCapabilities = {
   label: 'Instagram Reels',
-  maxDurationSec: PLATFORM_REEL_MAX_SEC,
+  maxDurationSec: PLATFORM_LIMITS_SEC.instagram,
   aspect: 'vertical',
   maxFileMB: 300,
   descriptionMax: 2200,
