@@ -50,8 +50,9 @@ export function findThumbnailProblems(
       }
       if (!hasConceptBlock(content)) continue;
       const concepts = (content.match(/###\s*Concept\s*\d/gi) || []).length || 2;
-      const images = (md.images || []).filter((i: any) => i?.mode === 'thumbnail' && i?.url);
-      const waiting = Object.keys(md.waitingPhotos || {}).length;
+      // the two extra styles are a bonus: they never stand in for a missing concept
+      const images = (md.images || []).filter((i: any) => i?.mode === 'thumbnail' && i?.url && !i?.styleId);
+      const waiting = Object.keys(md.waitingPhotos || {}).filter((k) => !k.startsWith('style_')).length;
       const ageMin = (now.getTime() - m.createdAt.getTime()) / 60000;
       // only a reply that promised automatic images (autoImages) owes them; concepts offered for a manual
       // "1-Click Generate" are not a failure when nobody pressed it

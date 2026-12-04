@@ -402,9 +402,13 @@ class ApiClient {
       auto?: boolean
       /** People to leave out (no photo): the scene is built without them. */
       omitPeople?: string[]
+      /** One of the two extra styles. */
+      style?: 'urban' | 'quote'
+      /** The client typed these words for a style: print them as they are. */
+      exactText?: boolean
     },
   ) {
-    return this.post<{ imageUrl: string; revisedPrompt: string; inProgress?: boolean; needsPhoto?: { name: string; role: string }[]; message?: string; image?: { reviewIssues?: string[]; aspectRatio?: '16:9' | '9:16' } | null }>(`/api/threads/${threadId}/generate-thumbnail-image`, data)
+    return this.post<{ imageUrl: string; revisedPrompt: string; inProgress?: boolean; skipped?: boolean; needsPhoto?: { name: string; role: string }[]; message?: string; image?: { reviewIssues?: string[]; aspectRatio?: '16:9' | '9:16'; textOverlay?: string } | null }>(`/api/threads/${threadId}/generate-thumbnail-image`, data)
   }
 
   async rewordThumbnail(

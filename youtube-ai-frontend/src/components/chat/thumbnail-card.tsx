@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { Image, Palette, Sparkles, Loader2, ExternalLink, Wand2, Monitor, Smartphone } from 'lucide-react'
 import type { ThumbnailConcept } from '@/lib/content-detector'
 import api, { formatAssetUrl } from '@/lib/api'
@@ -17,13 +17,15 @@ interface ThumbnailCardProps {
     url: string
     cleanBackgroundUrl?: string
     conceptTitle?: string
+    styleId?: string
+    reviewIssues?: string[]
     textOverlay?: string
     selectedHostImage?: string
     logoPosition?: 'top-left' | 'top-right' | 'none'
     aspectRatio?: '16:9' | '9:16'
     createdAt?: string
   }>
-  /** Auto-fire the first 2 concept generations in parallel on mount
+  /** Auto-fire the concept and style generations in parallel on mount
    *  (set by the package skill at high routing confidence). */
   autoGenerate?: boolean
   onStartGenerate?: (conceptTitle: string, count?: number) => void
@@ -39,6 +41,28 @@ interface ThumbnailCardProps {
   ) => void
   videoTitle?: string
   threadTitle?: string
+}
+
+const STYLE_TITLES = { urban: 'Style Urban', quote: 'Style Quote' } as const
+
+const STYLE_INFO = {
+  urban: { badge: 'Real photos · no words', about: 'Real photos: a huge face on the left, the other side of the story on the right, small cut-out heads. Send photos in the chat for the best result.' },
+  quote: { badge: 'Split quote · high CTR', about: 'A big reaction face and a dramatic scene split by a white line, with a short two-colour hook.' },
+} as const
+
+/** The name an image is saved under, and the key a waiting-for-photo note is saved under. */
+const slotTitle = (concept: ThumbnailConcept, idx: number) => (concept.style ? STYLE_TITLES[concept.style] : `Concept ${idx + 1}`)
+const slotKey = (concept: ThumbnailConcept, idx: number) => slotTitle(concept, idx).toLowerCase().replace(/[^a-z0-9]+/g, '_')
+
+/** Two written concepts get the two extra styles (16:9 only). */
+function withStyleSlots(concepts: ThumbnailConcept[], vertical: boolean): ThumbnailConcept[] {
+  if (!concepts || concepts.length !== 2 || vertical) return concepts
+  const visual = concepts.map((c) => c.visual).filter(Boolean).join('\n')
+  return [
+    ...concepts,
+    { text: concepts[0].text, visual, colors: '', style: 'urban' },
+    { text: concepts[0].text, visual, colors: '', style: 'quote' },
+  ]
 }
 
 function parseColorScheme(colors: string): string[] {
@@ -82,8 +106,11 @@ export function ThumbnailCard({
   const [aspectChoice, setAspectChoice] = useState<'auto' | '16:9' | '9:16'>('auto')
   const selectedAspectRatio: '16:9' | '9:16' = aspectChoice === '9:16' ? '9:16' : '16:9'
   const [generatedImages, setGeneratedImages] = useState<
-    Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16' }>
+    Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16'; textOverlay?: string; notes?: string[] }>
   >({})
+  const slots = useMemo(() => withStyleSlots(thumbnails, aspectChoice === '9:16'), [thumbnails, aspectChoice])
+  // why a style was not drawn (for example a vertical request)
+  const [skipNotes, setSkipNotes] = useState<Record<number, string>>({})
   // Real people without a verified photo: the slot asks the client to upload one.
   const [needsPhoto, setNeedsPhoto] = useState<Record<number, { name: string; role: string }[]>>({})
   const [uploadingFor, setUploadingFor] = useState<string | null>(null)
@@ -95,8 +122,8 @@ export function ThumbnailCard({
 
   // Hydrate generated images strictly from this message's metadata images
   useEffect(() => {
-    if (messageImages && thumbnails) {
-      const restored: Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16' }> = {}
+    if (messageImages && slots) {
+      const restored: Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16'; textOverlay?: string; notes?: string[] }> = {}
       // Oldest first so the newest image for a concept wins; match the concept slot
       // before falling back to headline text, so an older image with the same headline
       // never replaces a newer one.
@@ -104,11 +131,13 @@ export function ThumbnailCard({
         (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
       )
       for (const img of ordered) {
-        let idx = thumbnails.findIndex((_c, i) => img.conceptTitle === `Concept ${i + 1}`)
+        let idx = slots.findIndex((c, i) => img.conceptTitle === slotTitle(c, i))
         if (idx === -1)
-          idx = thumbnails.findIndex(
-            (c) => !!img.textOverlay && img.textOverlay.toLowerCase() === c.text.toLowerCase(),
-          )
+          idx = img.styleId
+            ? slots.findIndex((c) => c.style === img.styleId)
+            : slots.findIndex(
+                (c) => !c.style && !!img.textOverlay && img.textOverlay.toLowerCase() === c.text.toLowerCase(),
+              )
         if (idx !== -1 && img.url) {
           restored[idx] = {
             url: img.url,
@@ -116,26 +145,28 @@ export function ThumbnailCard({
             selectedHostImage: img.selectedHostImage,
             logoPosition: img.logoPosition,
             aspectRatio: img.aspectRatio || '16:9',
+            textOverlay: img.textOverlay,
+            notes: img.styleId ? img.reviewIssues : undefined,
           }
         }
       }
       setGeneratedImages(restored)
     }
-  }, [messageImages, thumbnails])
+  }, [messageImages, slots])
 
   // A concept that stopped for a missing photo keeps saying so after a reload (the server saved who is missing).
   const waitingFromServer = (activeThread?.messages || []).find((m) => m._id === messageId)?.metadata?.waitingPhotos
   useEffect(() => {
-    if (!waitingFromServer || !thumbnails) return
+    if (!waitingFromServer || !slots) return
     setNeedsPhoto((prev) => {
       const next = { ...prev }
-      thumbnails.forEach((_c, i) => {
-        const list = waitingFromServer[`concept_${i + 1}`]
+      slots.forEach((c, i) => {
+        const list = waitingFromServer[slotKey(c, i)]
         if (list?.length && !next[i]) next[i] = list
       })
       return next
     })
-  }, [waitingFromServer, thumbnails])
+  }, [waitingFromServer, slots])
 
   const handleGenerateImage = async (
     concept: ThumbnailConcept,
@@ -158,11 +189,13 @@ export function ThumbnailCard({
       return 'failed'
     }
 
-    const conceptTitle = `Concept ${idx + 1}`
+    const conceptTitle = slotTitle(concept, idx)
     const requestedAspectRatio = options?.aspectRatio || (aspectChoice === 'auto' ? undefined : aspectChoice)
     const targetAspectRatio = requestedAspectRatio || '16:9'
-    const hostImg = options?.selectedHostImage === 'none' ? 'none' : (options?.selectedHostImage || 'default')
+    // the extra styles carry no host photo or logo unless the client picks one
+    const hostImg = options?.selectedHostImage || (concept.style ? 'none' : 'default')
     const excludeHost = hostImg === 'none'
+    const logo = options?.logoPosition || (concept.style ? 'none' : 'top-right')
 
     // Already hydrated with an image (e.g. refetch mid-flight) — never double-burn.
     if (options?.silent && generatedImages[idx]) return 'skipped'
@@ -182,7 +215,8 @@ export function ThumbnailCard({
         videoTitle: videoTitle || (activeThread?.title && activeThread.title !== 'New Thread' ? activeThread.title : undefined),
         selectedHostImage: hostImg,
         customHostUrl: options?.customHostUrl,
-        logoPosition: options?.logoPosition || 'top-right',
+        logoPosition: logo,
+        ...(concept.style ? { style: concept.style, exactText: !!options?.customText && options.customText !== concept.text, excludeLogo: logo === 'none' } : {}),
         ...(requestedAspectRatio ? { aspectRatio: requestedAspectRatio } : {}),
         excludeHost,
         referenceImageUrls: options?.referenceImageUrls,
@@ -192,6 +226,11 @@ export function ThumbnailCard({
       })
 
       if (result.inProgress) return 'inProgress'
+      if (result.skipped) {
+        setSkipNotes((prev) => ({ ...prev, [idx]: result.message || 'Not made for this request' }))
+        if (!options?.silent) toast.info(result.message || 'This style was not made')
+        return 'skipped'
+      }
       if (result.needsPhoto?.length) {
         setNeedsPhoto((prev) => ({ ...prev, [idx]: result.needsPhoto! }))
         if (!options?.silent) toast.info(result.message || 'A real photo is needed for this thumbnail')
@@ -211,7 +250,9 @@ export function ThumbnailCard({
             selectedHostImage: hostImg,
             // The ratio the server actually used (chat words may have chosen it).
             aspectRatio: result.image?.aspectRatio || targetAspectRatio,
-            logoPosition: options?.logoPosition || 'top-right',
+            logoPosition: logo,
+            textOverlay: result.image?.textOverlay,
+            notes: concept.style ? result.image?.reviewIssues : undefined,
           },
         }))
         await dispatch(selectThread(activeThreadId)).unwrap()
@@ -242,29 +283,30 @@ export function ThumbnailCard({
   const autoFiredRef = useRef<string | null>(null)
   useEffect(() => {
     if (!autoGenerate || !messageId) return
-    if (!thumbnails || thumbnails.length === 0) return
+    if (!slots || slots.length === 0) return
     if (autoFiredRef.current === messageId) return
     autoFiredRef.current = messageId
 
     const hasPersisted = (idx: number) => {
-      const conceptTitle = `Concept ${idx + 1}`
-      const text = thumbnails[idx]?.text?.toLowerCase()
-      return (messageImages || []).some(
-        (img) =>
-          img.conceptTitle === conceptTitle ||
-          (text && img.textOverlay && img.textOverlay.toLowerCase() === text),
+      const slot = slots[idx]
+      const text = slot.text?.toLowerCase()
+      return (messageImages || []).some((img) =>
+        slot.style
+          ? img.styleId === slot.style
+          : img.conceptTitle === slotTitle(slot, idx) ||
+            (!img.styleId && !!text && !!img.textOverlay && img.textOverlay.toLowerCase() === text),
       )
     }
-    // Exactly two concepts are ever offered; generate both in parallel.
+    // Two written concepts plus the two extra styles, all in parallel.
     // A concept already waiting for a photo is not retried by itself (it would only stop again).
     const waiting = (activeThread?.messages || []).find((m) => m._id === messageId)?.metadata?.waitingPhotos
-    const targets = thumbnails
-      .slice(0, 2)
+    const targets = slots
+      .slice(0, 4)
       .map((concept, idx) => ({ concept, idx }))
-      .filter(({ idx }) => !hasPersisted(idx) && !waiting?.[`concept_${idx + 1}`]?.length)
+      .filter(({ concept, idx }) => !hasPersisted(idx) && !waiting?.[slotKey(concept, idx)]?.length)
     if (targets.length === 0) return
 
-    onStartGenerate?.(targets.map(({ idx }) => `Concept ${idx + 1}`).join(' & '), targets.length)
+    onStartGenerate?.(targets.map(({ idx }) => `Concept ${idx + 1}`).join(', '), targets.length)
     Promise.allSettled(
       targets.map(({ concept, idx }) => handleGenerateImage(concept, idx, { silent: true })),
     ).then((results) => {
@@ -279,7 +321,7 @@ export function ThumbnailCard({
         toast.info(
           `${made ? `${made} thumbnail${made > 1 ? 's' : ''} ready. ` : ''}${waiting} waiting for a photo — upload one or choose "Make it without" on the card.`,
         )
-      } else if (made === targets.length) {
+      } else if (made > 0) {
         toast.success(made > 1 ? `${made} thumbnails generated — pick your winner!` : 'Thumbnail generated!')
       }
       onFinishGenerate?.()
@@ -373,7 +415,7 @@ export function ThumbnailCard({
       </div>
 
       <div className="grid gap-3">
-        {thumbnails.map((concept, idx) => {
+        {slots.map((concept, idx) => {
           const colors = parseColorScheme(concept.colors)
           const imgData = generatedImages[idx]
           const generatedUrl = typeof imgData === 'string' ? imgData : imgData?.url
@@ -397,7 +439,11 @@ export function ThumbnailCard({
                   <span className="text-xs font-semibold text-violet-700 dark:text-violet-300">
                     Concept {idx + 1}
                   </span>
-                  {idx === 1 ? (
+                  {concept.style ? (
+                    <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/20">
+                      {STYLE_INFO[concept.style].badge}
+                    </span>
+                  ) : idx === 1 ? (
                     <span className="text-[10px] font-semibold text-orange-600 dark:text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded border border-orange-500/20">
                       Bold · high CTR
                     </span>
@@ -443,10 +489,21 @@ export function ThumbnailCard({
 
               {/* Text Overlay */}
               <div>
-                <label className="text-[10px] text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider">Headline Text</label>
-                <div className="text-sm font-bold text-gray-900 dark:text-white mt-0.5 tracking-wide uppercase">
-                  &ldquo;{concept.text}&rdquo;
-                </div>
+                <label className="text-[10px] text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider">
+                  {concept.style ? 'Style' : 'Headline Text'}
+                </label>
+                {concept.style ? (
+                  <p className="text-xs text-gray-700 dark:text-gray-300 mt-0.5 leading-relaxed">
+                    {STYLE_INFO[concept.style].about}
+                    {imgData?.textOverlay ? <span className="block text-sm font-bold text-gray-900 dark:text-white uppercase">{imgData.textOverlay}</span> : null}
+                  </p>
+                ) : (
+                  <div className="text-sm font-bold text-gray-900 dark:text-white mt-0.5 tracking-wide uppercase">
+                    &ldquo;{concept.text}&rdquo;
+                  </div>
+                )}
+                {skipNotes[idx] && <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{skipNotes[idx]}</p>}
+                {!!imgData?.notes?.length && <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{imgData.notes.join(' ')}</p>}
               </div>
 
               {!!needsPhoto[idx]?.length && (
@@ -526,7 +583,7 @@ export function ThumbnailCard({
               {/* Edit / Iterate button */}
               {generatedUrl && onEditImage && (
                 <button
-                  onClick={() => onEditImage(generatedUrl, cleanUrl, hostImg, currentRatio, concept.text, concept.visual, logoPos)}
+                  onClick={() => onEditImage(generatedUrl, cleanUrl, hostImg, currentRatio, concept.style ? imgData?.textOverlay || '' : concept.text, concept.visual, logoPos)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 text-xs font-medium transition"
                 >
                   <Wand2 className="w-3.5 h-3.5" /> Edit / Iterate
@@ -534,7 +591,7 @@ export function ThumbnailCard({
               )}
 
               {/* Visual Concept */}
-              <div>
+              <div className={concept.style ? 'hidden' : undefined}>
                 <label className="text-[10px] text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wider">Visual Concept</label>
                 <p className="text-xs text-gray-700 dark:text-gray-300 mt-1 leading-relaxed">{concept.visual}</p>
               </div>

@@ -13,6 +13,8 @@ export interface ThumbnailConcept {
   text: string
   visual: string
   colors: string
+  /** Set on the two extra styles the card adds after the two written concepts. */
+  style?: 'urban' | 'quote'
 }
 
 export interface SceneConcept {

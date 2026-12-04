@@ -105,6 +105,56 @@ export class OpenAIService {
     );
   }
 
+  /** One text-free panel for the extra thumbnail styles, from a prompt and up to three photos. */
+  async renderStylePanel(params: {
+    prompt: string;
+    references: Buffer[];
+    quality?: string;
+  }): Promise<{ buffer: Buffer; model: string; usage?: any }> {
+    const { toFile } = await import('openai');
+    let lastError: any;
+    for (const model of this.modelsToTry) {
+      const quality = /2\.5|sunburst|flare/.test(model)
+        ? params.quality || this.configService.get<string>('THUMBNAIL_STYLE_QUALITY', 'high')
+        : this.resolveQuality(model);
+      const request: any = { model, prompt: params.prompt, quality, size: '1024x1024', n: 1 };
+      try {
+        const files: any[] = [];
+        for (const [i, buffer] of params.references.slice(0, 3).entries()) {
+          files.push(await toFile(buffer, `image_${i}.png`, { type: 'image/png' }));
+        }
+        const response: any = await retryWithBackoff(
+          () =>
+            files.length
+              ? this.client.images.edit({ ...request, image: files.length === 1 ? files[0] : files })
+              : this.client.images.generate(request),
+          { operationName: 'OpenAI Thumbnail Style Panel' },
+        );
+        const b64 = response?.data?.[0]?.b64_json;
+        if (!b64) throw new Error('Image provider returned no image');
+        this.logger.log(`[ThumbnailStyle] panel by ${model} (${quality}) usage ${JSON.stringify(response.usage || {})}`);
+        return { buffer: Buffer.from(b64, 'base64'), model, usage: response.usage };
+      } catch (error: any) {
+        lastError = error;
+        const creditsError = toOpenAiCreditsError(error);
+        if (creditsError) throw creditsError;
+        // a safety refusal is about the picture asked for; another model is not tried to get around it
+        if (this.isSafetyRejection(error)) throw error;
+        this.logger.warn(`[ThumbnailStyle] panel with ${model} failed: ${error.message}`);
+      }
+    }
+    throw lastError;
+  }
+
+  isImageSafetyRejection(error: any): boolean {
+    return this.isSafetyRejection(error);
+  }
+
+  /** Bytes of a stored or public photo. */
+  loadImage(url: string): Promise<Buffer> {
+    return this.loadPhotoBuffer(url);
+  }
+
   getSeoManualModel(): string {
     return this.seoManualModel;
   }

@@ -107,6 +107,8 @@ import {
   scrubImageRefusals,
 } from './thumbnail-intent';
 import { THUMBNAIL_MARKDOWN } from './studio/studio.prompts';
+import { ThumbnailStyleService } from '../openai/thumbnail-styles/thumbnail-style.service';
+import { NewsTag, STYLE_TITLES, ThumbnailStyleId, isThumbnailStyle, twoLines } from '../openai/thumbnail-styles/style-plan';
 import { cleanRewordText, removeTextPrompt, rewordPrompt } from './thumbnail-reword';
 
 const MAX_MESSAGES_BEFORE_SUMMARY = 30;
@@ -134,6 +136,7 @@ export class ChatService {
     private readonly openaiService: OpenAIService,
     private readonly composerService: ThumbnailComposerService,
     private readonly subjectReferenceService: SubjectReferenceService,
+    private readonly thumbnailStyleService: ThumbnailStyleService,
     private readonly minioService: MinioService,
     private readonly chromaService: ChromaService,
     private readonly skillRegistry: SkillRegistry,
@@ -3245,6 +3248,272 @@ Hard rules:
     }
   }
 
+  /** The real people a concept needs, each with a photo status (a photo the client sent in chat wins). */
+  private async resolveThumbnailPeople(
+    thread: any,
+    dto: { text: string; visual?: string; omitPeople?: string[] },
+    videoContextTitle: string,
+    focus: 'story' | 'image' = 'image',
+  ) {
+      const omitted = new Set((dto.omitPeople || []).map((n) => n.trim().toLowerCase()));
+      const chatUploads = recentChatUploads(thread.messages as any[]);
+      const resolved = (
+        await this.subjectReferenceService.resolveSubjects({
+          title: videoContextTitle,
+          concept: `Headline: ${dto.text}. ${dto.visual || ''}`,
+          overrides: await this.photoOverrides(thread.channelId),
+          focus,
+        })
+      ).filter((p) => !omitted.has(String(p.name).trim().toLowerCase()));
+      const missingCount = resolved.filter((p) => p.photoStatus === 'missing').length;
+      const people = resolved
+        // A person with no verified photo uses the photo the client sent in this chat for that name
+        // (a loosely typed name is fine; with one person missing, "this is him" is enough).
+        .map((p) => {
+          // A photo the client sent in this chat and named ("use this picture of Yella Beezy") is the one
+          // he wants, so it also wins over a stored public photo; a saved identity photo still wins over both.
+          if (p.photoStatus === 'client_upload') return p;
+          let upload =
+            p.photoStatus === 'missing'
+              ? matchUploadedPhoto(p.name, chatUploads, { onlyMissingPerson: missingCount === 1 })
+              : matchUploadedPhoto(p.name, chatUploads);
+          // One photo sent with "this is yellow busy and Moe 3" is nobody's face: it never replaces a
+          // stored photo, and never counts as the photo of a person it only shares a message with.
+          if (
+            upload &&
+            resolved.some((o) => o !== p && o.name !== p.name && uploadNamesOtherPerson(p.name, o.name, upload!))
+          ) {
+            upload = undefined;
+          }
+          if (!upload) return p;
+          this.logger.log(`[Thumbnail] Using the client's chat photo for "${p.name}"`);
+          return {
+            ...p,
+            imageUrl: upload.url,
+            source: 'Chat upload',
+            photoStatus: 'client_upload' as const,
+          };
+        });
+    return people;
+  }
+
+  /** No usable photo: say who is missing, and remember it on the message so a reload still says so. */
+  private async waitForPhotos(
+    threadId: string,
+    dto: { messageId?: string; conceptTitle?: string },
+    missing: Array<{ name: string; role: string }>,
+  ) {
+    this.logger.log(
+      `[Thumbnail] Waiting for client photo(s): ${missing.map((p) => p.name).join(', ')}`,
+    );
+    await this.markWaitingPhotos(
+      threadId,
+      dto.messageId,
+      dto.conceptTitle,
+      missing.map((p) => ({ name: p.name, role: p.role })),
+    );
+    return {
+      imageUrl: '',
+      revisedPrompt: '',
+      image: null,
+      needsPhoto: missing.map((p) => ({ name: p.name, role: p.role })),
+      message:
+        'No verified public photo found for ' +
+        missing.map((p) => p.name).join(' and ') +
+        '. Upload a clear photo so the thumbnail shows the real person.',
+    };
+  }
+
+  /**
+   * The two extra, bolder thumbnails ("Style Urban": real photos, no words; "Style Quote": split scene
+   * with a two-colour hook). They have their own path so the two default concepts stay exactly as they are.
+   * No host photo or logo unless the client picks one: the channels they follow carry neither.
+   */
+  private async runStyleThumbnail(
+    threadId: string,
+    thread: any,
+    dto: Parameters<ChatService['runThumbnailGeneration']>[1],
+    ctx: { style: ThumbnailStyleId; videoContextTitle: string; videoDescription?: string; aspectRatio: '16:9' | '9:16' },
+  ) {
+    const skipped = (message: string) => ({ imageUrl: '', revisedPrompt: '', image: null, skipped: true, message });
+    if (String(process.env.THUMBNAIL_STYLES || 'on').toLowerCase() === 'off')
+      return skipped('The extra thumbnail styles are switched off.');
+    if (ctx.aspectRatio === '9:16') return skipped('The two extra styles are made for 16:9 videos only.');
+
+    // a style takes everyone central to the story, not only the people the cautious default concept names
+    const resolved = await this.resolveThumbnailPeople(thread, { text: dto.text, omitPeople: dto.omitPeople }, ctx.videoContextTitle, 'story');
+    const withPhoto = resolved
+      .filter((p) => p.photoStatus !== 'missing' && !!p.imageUrl)
+      .filter((p, i, all) => all.findIndex((o) => o.imageUrl === p.imageUrl) === i);
+    const missing = resolved.filter((p) => p.photoStatus === 'missing');
+    // one missing person does not block a style: it is built around the people who have a photo
+    if (!withPhoto.length) {
+      return missing.length
+        ? this.waitForPhotos(threadId, dto, missing)
+        : skipped('This idea names no real person, so there is nothing to build this style from.');
+    }
+
+    const storyContext = await this.openaiService.extractStoryContextFromThread({
+      videoTitle: ctx.videoContextTitle,
+      videoDescription: ctx.videoDescription,
+      recentMessages: thread.messages,
+      userPrompt: dto.text,
+    });
+    const used = new Set(withPhoto.map((p) => p.imageUrl));
+    const sourceText = [
+      ctx.videoContextTitle,
+      ctx.videoDescription || '',
+      ...(thread.messages || []).filter((m: any) => m.role === 'user').map((m: any) => String(m.content || '')),
+    ].join(' \n ');
+
+    const built = await this.thumbnailStyleService.build({
+      style: ctx.style,
+      videoTitle: ctx.videoContextTitle,
+      headline: dto.text,
+      clientAsk: (thread.messages || [])
+        .filter((m: any) => m.role === 'user')
+        .slice(-2)
+        .map((m: any) => String(m.content || '').replace(/\[Image uploaded:[^\]]*\]/gi, ' '))
+        .join(' \n ')
+        .slice(-900),
+      storyContext,
+      people: withPhoto.map((p) => ({ name: p.name, role: p.role, imageUrl: p.imageUrl as string })),
+      extraPhotos: recentChatUploads(thread.messages as any[])
+        .map((u) => u.url)
+        .filter((url) => !used.has(url)),
+      sourceText,
+    });
+
+    const lines = ctx.style === 'quote' ? (dto.exactText ? twoLines(dto.text) : built.lines) : [];
+    const quoted = dto.exactText ? false : built.quoted;
+    const tag = dto.exactText ? undefined : built.tag;
+    const selectedHost = dto.excludeHost === false ? dto.selectedHostImage || 'default' : dto.selectedHostImage || 'none';
+    const excludeHost = selectedHost === 'none';
+    const logoPosition: 'top-left' | 'top-right' | 'none' = dto.excludeLogo ? 'none' : dto.logoPosition || 'none';
+    const finished = await this.thumbnailStyleService.finish(built.clean, {
+      lines,
+      quoted,
+      tag,
+      selectedHostImage: selectedHost,
+      customHostBuffer: await this.styleHostBuffer(dto.customHostUrl || dto.customHostImage, excludeHost),
+      excludeHost,
+      logoPosition,
+    });
+    const cleanBackgroundUrl = await this.storeComposedPng(built.clean, `style_${ctx.style}_layout`);
+    const imageUrl = await this.storeComposedPng(finished, `style_${ctx.style}`);
+    const reviewIssues = [
+      ...built.issues,
+      ...(missing.length ? [`No photo found for ${missing.map((p) => p.name).join(' and ')}, so they are not shown.`] : []),
+    ];
+    const imageObj = {
+      id: new Types.ObjectId().toString(),
+      url: imageUrl,
+      cleanBackgroundUrl,
+      prompt: built.prompt,
+      conceptTitle: STYLE_TITLES[ctx.style],
+      styleId: ctx.style,
+      textOverlay: lines.join(' / '),
+      styleQuoted: quoted,
+      ...(tag ? { styleTag: tag } : {}),
+      visualDescription: dto.visual || '',
+      selectedHostImage: selectedHost,
+      logoPosition,
+      aspectRatio: '16:9' as const,
+      mode: 'thumbnail',
+      reviewIssues,
+      createdAt: new Date(),
+    };
+    if (dto.messageId && Types.ObjectId.isValid(dto.messageId)) {
+      await this.threadModel.updateOne(
+        { _id: threadId, 'messages._id': new Types.ObjectId(dto.messageId) },
+        {
+          $push: { 'messages.$.metadata.images': imageObj },
+          $unset: { [`messages.$.metadata.waitingPhotos.${this.conceptKey(imageObj.conceptTitle)}`]: 1 },
+        },
+      );
+    } else {
+      const target = [...(thread.messages || [])].reverse().find((m: any) => m.role === 'assistant');
+      if (target?._id) {
+        await this.threadModel.updateOne(
+          { _id: threadId, 'messages._id': target._id },
+          { $push: { 'messages.$.metadata.images': imageObj } },
+        );
+      }
+    }
+    return { imageUrl, cleanBackgroundUrl, revisedPrompt: built.prompt, image: imageObj };
+  }
+
+  private async styleHostBuffer(url: string | undefined, excludeHost: boolean): Promise<Buffer | undefined> {
+    if (!url || excludeHost) return undefined;
+    try {
+      return await this.composerService.fetchBufferFromUrl(url);
+    } catch (e: any) {
+      this.logger.warn(`Failed to fetch custom host buffer for a style thumbnail: ${e.message}`);
+      return undefined;
+    }
+  }
+
+  /** New words, no words or a new host/logo on a style thumbnail: drawn again on its word-free layout. */
+  private async redrawStyleImage(
+    threadId: string,
+    matchedImg: any,
+    o: {
+      lines: string[];
+      quoted: boolean;
+      tag?: NewsTag;
+      selectedHost: string;
+      logoPosition: 'top-left' | 'top-right' | 'none';
+      customHostUrl?: string;
+      conceptTitle: string;
+      message: string;
+      extra: Record<string, any>;
+    },
+  ) {
+    const excludeHost = o.selectedHost === 'none';
+    const clean = await this.thumbnailStyleService.load(matchedImg.cleanBackgroundUrl);
+    const buffer = await this.thumbnailStyleService.finish(clean, {
+      lines: o.lines,
+      quoted: o.quoted,
+      tag: o.tag,
+      selectedHostImage: o.selectedHost,
+      customHostBuffer: await this.styleHostBuffer(o.customHostUrl, excludeHost),
+      excludeHost,
+      logoPosition: o.logoPosition,
+    });
+    const imageUrl = await this.storeComposedPng(buffer, `style_${matchedImg.styleId}_redrawn`);
+    const imageObj = {
+      id: new Types.ObjectId().toString(),
+      url: imageUrl,
+      cleanBackgroundUrl: matchedImg.cleanBackgroundUrl,
+      prompt: matchedImg.prompt || 'Style layout',
+      conceptTitle: o.conceptTitle,
+      styleId: matchedImg.styleId,
+      textOverlay: o.lines.join(' / '),
+      styleQuoted: o.quoted,
+      ...(o.tag ? { styleTag: o.tag } : {}),
+      visualDescription: matchedImg.visualDescription || '',
+      selectedHostImage: o.selectedHost,
+      logoPosition: o.logoPosition,
+      aspectRatio: '16:9' as const,
+      mode: 'thumbnail',
+      reviewIssues: [],
+      ...o.extra,
+      createdAt: new Date(),
+    };
+    await this.threadModel.findByIdAndUpdate(threadId, {
+      $push: {
+        messages: {
+          role: 'assistant',
+          content: o.message,
+          metadata: { category: 'image', images: [imageObj] },
+          createdAt: new Date(),
+        } as Message,
+      },
+      $set: { updatedAt: new Date() },
+    });
+    return { imageUrl, image: imageObj };
+  }
+
   /**
    * Generate a thumbnail image using video context, default MAE logo, user reference images & custom layout rules.
    */
@@ -3271,8 +3540,14 @@ Hard rules:
       auto?: boolean;
       /** People the client chose to leave out (no photo): the scene is built without them. */
       omitPeople?: string[];
+      /** One of the two extra styles; absent for the two default concepts. */
+      style?: ThumbnailStyleId;
+      /** The client typed these words for a style: print them as they are. */
+      exactText?: boolean;
     },
   ) {
+    const style = isThumbnailStyle(dto.style) ? dto.style : undefined;
+    if (style) dto.conceptTitle = STYLE_TITLES[style];
     const thread = await this.threadModel.findById(threadId);
     if (!thread) throw new NotFoundException(`Thread ${threadId} not found`);
 
@@ -3286,6 +3561,8 @@ Hard rules:
         const sameConcept =
           dto.conceptTitle && img?.conceptTitle === dto.conceptTitle;
         const sameText =
+          !style &&
+          !img?.styleId &&
           dto.text &&
           typeof img?.textOverlay === 'string' &&
           img.textOverlay.toLowerCase() === dto.text.toLowerCase();
@@ -3363,6 +3640,15 @@ Hard rules:
         : undefined) ||
       '16:9';
 
+    if (style) {
+      return this.runStyleThumbnail(threadId, thread, dto, {
+        style,
+        videoContextTitle,
+        videoDescription: videoDoc?.description,
+        aspectRatio: resolvedAspectRatio,
+      });
+    }
+
     const effectiveCustomHostUrl =
       dto.customHostUrl ||
       dto.customHostImage ||
@@ -3377,67 +3663,10 @@ Hard rules:
     // asked from the client instead of being invented by the image model.
     let referenceImageUrls = dto.referenceImageUrls;
     if (!referenceImageUrls?.length) {
-      const omitted = new Set((dto.omitPeople || []).map((n) => n.trim().toLowerCase()));
-      const chatUploads = recentChatUploads(thread.messages as any[]);
-      const resolved = (
-        await this.subjectReferenceService.resolveSubjects({
-          title: videoContextTitle,
-          concept: `Headline: ${dto.text}. ${dto.visual || ''}`,
-          overrides: await this.photoOverrides(thread.channelId),
-          focus: 'image',
-        })
-      ).filter((p) => !omitted.has(String(p.name).trim().toLowerCase()));
-      const missingCount = resolved.filter((p) => p.photoStatus === 'missing').length;
-      const people = resolved
-        // A person with no verified photo uses the photo the client sent in this chat for that name
-        // (a loosely typed name is fine; with one person missing, "this is him" is enough).
-        .map((p) => {
-          // A photo the client sent in this chat and named ("use this picture of Yella Beezy") is the one
-          // he wants, so it also wins over a stored public photo; a saved identity photo still wins over both.
-          if (p.photoStatus === 'client_upload') return p;
-          let upload =
-            p.photoStatus === 'missing'
-              ? matchUploadedPhoto(p.name, chatUploads, { onlyMissingPerson: missingCount === 1 })
-              : matchUploadedPhoto(p.name, chatUploads);
-          // One photo sent with "this is yellow busy and Moe 3" is nobody's face: it never replaces a
-          // stored photo, and never counts as the photo of a person it only shares a message with.
-          if (
-            upload &&
-            resolved.some((o) => o !== p && o.name !== p.name && uploadNamesOtherPerson(p.name, o.name, upload!))
-          ) {
-            upload = undefined;
-          }
-          if (!upload) return p;
-          this.logger.log(`[Thumbnail] Using the client's chat photo for "${p.name}"`);
-          return {
-            ...p,
-            imageUrl: upload.url,
-            source: 'Chat upload',
-            photoStatus: 'client_upload' as const,
-          };
-        });
+      const people = await this.resolveThumbnailPeople(thread, dto, videoContextTitle);
       const missing = people.filter((p) => p.photoStatus === 'missing');
       if (missing.length) {
-        this.logger.log(
-          `[Thumbnail] Waiting for client photo(s): ${missing.map((p) => p.name).join(', ')}`,
-        );
-        // Remember it on the message: a reload must still show who is missing, not an empty card.
-        await this.markWaitingPhotos(
-          threadId,
-          dto.messageId,
-          dto.conceptTitle,
-          missing.map((p) => ({ name: p.name, role: p.role })),
-        );
-        return {
-          imageUrl: '',
-          revisedPrompt: '',
-          image: null,
-          needsPhoto: missing.map((p) => ({ name: p.name, role: p.role })),
-          message:
-            'No verified public photo found for ' +
-            missing.map((p) => p.name).join(' and ') +
-            '. Upload a clear photo so the thumbnail shows the real person.',
-        };
+        return this.waitForPhotos(threadId, dto, missing);
       }
       referenceImageUrls = people
         .map((p) => p.imageUrl)
@@ -3937,6 +4166,9 @@ Hard rules:
     // A different shape cannot be edited from the old picture (the model crops faces and
     // misplaces the headline), so rebuild the same concept at the new ratio from the photos.
     const baseRatio: '16:9' | '9:16' = matchedImg?.aspectRatio === '9:16' ? '9:16' : '16:9';
+    if (matchedImg?.styleId && finalAspectRatio !== baseRatio) {
+      throw new BadRequestException('This style is made for 16:9 only. For a vertical thumbnail use Concept 1 or 2.');
+    }
     if (
       matchedImg &&
       matchedMessageId &&
@@ -4230,6 +4462,23 @@ Hard rules:
         : 'top-right');
     const excludeLogo = logoPosition === 'none';
     const base = matchedImg?.cleanBackgroundUrl || dto.baseImageUrl;
+    if (matchedImg?.styleId) {
+      if (dto.photoUrl)
+        throw new BadRequestException(
+          'To use another photo on this style, send the photo in the chat, say who it is, and press 1-Click Generate on that style.',
+        );
+      return this.redrawStyleImage(threadId, matchedImg, {
+        lines: twoLines(newText),
+        quoted: false,
+        tag: matchedImg.styleTag,
+        selectedHost,
+        logoPosition,
+        customHostUrl: dto.customHostUrl,
+        conceptTitle: `${STYLE_TITLES[matchedImg.styleId as ThumbnailStyleId]} (reworded)`,
+        message: `Reworded thumbnail: ${newText}`,
+        extra: { rewordedFrom: matchedImg.id },
+      });
+    }
     // Safety-fallback image (headline is live text over a text-free picture): reword it locally.
     if (matchedImg?.localHeadline === true && !dto.photoUrl) {
       return this.redrawLocalHeadline(threadId, matchedImg, {
@@ -4373,6 +4622,18 @@ Hard rules:
       (['top-left', 'top-right', 'none'].includes(matchedImg?.logoPosition) ? matchedImg.logoPosition : 'top-right');
     const excludeLogo = logoPosition === 'none';
     const base = matchedImg?.cleanBackgroundUrl || dto.baseImageUrl;
+    if (matchedImg?.styleId && !dto.photoUrl) {
+      return this.redrawStyleImage(threadId, matchedImg, {
+        lines: [],
+        quoted: false,
+        selectedHost,
+        logoPosition,
+        customHostUrl: dto.customHostUrl,
+        conceptTitle: `${STYLE_TITLES[matchedImg.styleId as ThumbnailStyleId]} (no words)`,
+        message: 'Thumbnail without words',
+        extra: { textRemovedFrom: matchedImg.id },
+      });
+    }
     // Safety-fallback image: the words are live text over a text-free picture, so just draw it without them.
     if (matchedImg?.localHeadline === true && !dto.photoUrl) {
       return this.redrawLocalHeadline(threadId, matchedImg, {
@@ -4704,6 +4965,21 @@ Hard rules:
         );
         if (matchedImg) break;
       }
+    }
+
+    if (matchedImg?.styleId) {
+      const host = dto.excludeHost ? 'none' : dto.selectedHostImage || matchedImg.selectedHostImage || 'none';
+      return this.redrawStyleImage(threadId, matchedImg, {
+        lines: String(matchedImg.textOverlay || '').split(' / ').filter(Boolean),
+        quoted: !!matchedImg.styleQuoted,
+        tag: matchedImg.styleTag,
+        selectedHost: host,
+        logoPosition: dto.excludeLogo ? 'none' : dto.logoPosition || matchedImg.logoPosition || 'none',
+        customHostUrl: dto.customHostUrl,
+        conceptTitle: 'Recompose',
+        message: 'Thumbnail with the new host and logo layout',
+        extra: {},
+      });
     }
 
     const cleanCanvas = matchedImg?.cleanBackgroundUrl || dto.baseImageUrl;

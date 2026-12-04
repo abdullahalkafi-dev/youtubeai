@@ -268,6 +268,8 @@ export class ChatController {
       customHostImage?: string;
       auto?: boolean;
       omitPeople?: string[];
+      style?: 'urban' | 'quote';
+      exactText?: boolean;
     },
   ) {
     return this.chatService.generateThumbnailImage(id, body);
