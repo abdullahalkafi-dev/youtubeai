@@ -225,6 +225,9 @@ function GalleryImageCard({
   )
 }
 
+/** How long after a reply started the page keeps looking for it. */
+const REPLY_RECOVERY_MS = 8 * 60 * 1000
+
 export default function ChatPage() {
   const dispatch = useAppDispatch()
   const { threads, activeThreadId, activeThread, sending, streamingContent, selectedSkill, isDraftThread, loading: generalLoading, threadsLoading } = useAppSelector(s => s.chat)
@@ -522,14 +525,15 @@ export default function ChatPage() {
     !sending &&
     !streamingContent &&
     activeThread.generationStartedAt &&
-    Date.now() - new Date(activeThread.generationStartedAt).getTime() < 180000
+    Date.now() - new Date(activeThread.generationStartedAt).getTime() < REPLY_RECOVERY_MS
   )
 
   useEffect(() => {
     if (!isThreadGenerating || !activeThreadId) return
 
     let attempts = 0
-    const maxAttempts = 30 // 30 * 3.5s = ~105s
+    // a long reply (both scripts) takes several minutes, and the client may come back at any point of it
+    const maxAttempts = Math.ceil(REPLY_RECOVERY_MS / 3500)
 
     const interval = setInterval(async () => {
       attempts++
@@ -827,12 +831,12 @@ export default function ChatPage() {
         streamPrompt,
         selectedSkill || undefined,
         (chunk) => { fullContent += chunk; dispatch(appendStreamChunk(chunk)) },
-        (messageId, usage, updatedTitle, streamCategory, autoImages, runId, finalContent) => {
+        (messageId, usage, updatedTitle, streamCategory, autoImages, runId, finalContent, imageJobs) => {
           streamCompleted = true
-          // Only a legacy reply that just streamed in this session may auto-generate its two images.
+          // A reply that just streamed in this session: its thumbnail card opens the gallery and shows progress.
           if (autoImages && !runId && messageId) setFreshAutoMessageId(messageId)
           // A two-script reply sends its saved text, so the two script cards sit together right away.
-          dispatch(finalizeStreamedMessage({ content: finalContent || fullContent, messageId, category: streamCategory || currentSkill, title: updatedTitle, autoImages, runId }))
+          dispatch(finalizeStreamedMessage({ content: finalContent || fullContent, messageId, category: streamCategory || currentSkill, title: updatedTitle, autoImages, runId, imageJobs }))
           if (runId) dispatch(selectThread(threadId))
           if (channelId) {
             dispatch(fetchThreads(channelId))
@@ -869,7 +873,11 @@ export default function ChatPage() {
     }
   }
 
-  const handleStopStreaming = () => { abortControllerRef.current?.abort() }
+  // Stop is the only thing that ends a reply early: leaving the chat lets the server finish it.
+  const handleStopStreaming = () => {
+    if (activeThreadId) void api.stopReply(activeThreadId).catch(() => undefined)
+    abortControllerRef.current?.abort()
+  }
 
   const handleCreateThread = () => {
     dispatch(enterDraftMode())

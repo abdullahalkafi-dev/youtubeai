@@ -1,10 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAppDispatch, useAppSelector } from '@/store/hooks'
 import { fetchTrends, refreshTrends, seedThreadFromTrend, setHistoryDays } from '@/store/slices/trends-slice'
-import { setActiveThread, selectThread } from '@/store/slices/chat-slice'
+import { setActiveThread, selectThread, fetchThreads } from '@/store/slices/chat-slice'
 import { Card, CardContent } from '@/components/ui/card'
 import { RefreshCw, TrendingUp, ExternalLink, Loader2, Play, AlertCircle, Calendar, Newspaper, Sparkles, Flame, Zap, Target } from 'lucide-react'
 import { formatDate } from '@/lib/utils'
@@ -21,7 +21,7 @@ const HISTORY_OPTIONS = [
 export default function TrendsPage() {
   const dispatch = useAppDispatch()
   const router = useRouter()
-  const { topics, loading, refreshing, historyDays } = useAppSelector((s) => s.trends)
+  const { topics, loading, refreshing, historyDays, seedingTopicId } = useAppSelector((s) => s.trends)
   const channelId = useAppSelector((s) => s.auth.activeChannelId)
   const [activeBadgeTab, setActiveBadgeTab] = useState<'all' | 'viral' | 'gap' | 'breaking'>('all')
 
@@ -41,10 +41,24 @@ export default function TrendsPage() {
     }
   }
 
+  // if the client moved on while the chat was being written, do not pull them back to it
+  const onPageRef = useRef(true)
+  useEffect(() => {
+    onPageRef.current = true
+    return () => {
+      onPageRef.current = false
+    }
+  }, [])
+
   const handleGoToThread = async (topicId: string) => {
-    if (!channelId) return
+    if (!channelId || seedingTopicId) return
     try {
       const thread = await dispatch(seedThreadFromTrend({ channelId, topicId })).unwrap()
+      if (!onPageRef.current) {
+        dispatch(fetchThreads(channelId))
+        toast.success('Your trend chat is ready. You can open it from Chat.')
+        return
+      }
       dispatch(setActiveThread(thread.id))
       dispatch(selectThread(thread.id))
       router.push('/chat')
@@ -274,11 +288,18 @@ export default function TrendsPage() {
 
                     <button
                       onClick={() => handleGoToThread(topic.id)}
-                      className="text-[10px] font-bold px-3 py-1.5 rounded-lg bg-indigo-500 text-white hover:bg-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30 transition shadow-sm"
+                      disabled={!!seedingTopicId}
+                      className="flex items-center gap-1.5 text-[10px] font-bold px-3 py-1.5 rounded-lg bg-indigo-500 text-white hover:bg-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300 dark:hover:bg-indigo-500/30 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      Go to Thread
+                      {seedingTopicId === topic.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {seedingTopicId === topic.id ? 'Creating your chat…' : 'Go to Thread'}
                     </button>
                   </div>
+                  {seedingTopicId === topic.id && (
+                    <p role="status" className="text-[10px] text-gray-500 dark:text-gray-400">
+                      Writing it now, about 1–2 minutes. You can leave this page.
+                    </p>
+                  )}
                 </div>
               </CardContent>
             </Card>

@@ -46,6 +46,7 @@ import { IntentClassifierService } from './intent-classifier.service';
 import { BookMemoryService } from './book-memory.service';
 import { DictationService } from './dictation.service';
 import { ThumbnailHealthService } from './thumbnail-health.service';
+import { ThumbnailAutoService } from './thumbnail-auto.service';
 
 @Module({
   imports: [
@@ -86,6 +87,7 @@ import { ThumbnailHealthService } from './thumbnail-health.service';
     BookMemoryService,
     DictationService,
     ThumbnailHealthService,
+    ThumbnailAutoService,
   ],
   exports: [ChatService, FootageIntentService, IntentClassifierService],
 })

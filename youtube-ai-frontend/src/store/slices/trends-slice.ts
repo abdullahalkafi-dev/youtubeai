@@ -8,6 +8,8 @@ interface TrendsState {
   refreshing: boolean
   error: string | null
   historyDays: number | null
+  /** The topic whose chat is being written. Kept here so the lock survives leaving the page. */
+  seedingTopicId: string | null
 }
 
 const initialState: TrendsState = {
@@ -16,6 +18,7 @@ const initialState: TrendsState = {
   refreshing: false,
   error: null,
   historyDays: null,
+  seedingTopicId: null,
 }
 
 export const fetchTrends = createAsyncThunk(
@@ -54,6 +57,10 @@ export const seedThreadFromTrend = createAsyncThunk(
   async ({ channelId, topicId }: { channelId: string; topicId: string }) => {
     return api.seedThreadFromTrend(channelId, topicId)
   },
+  {
+    // one trend chat at a time: every extra click used to start another chat (and its images)
+    condition: (_, { getState }) => !(getState() as { trends: TrendsState }).trends.seedingTopicId,
+  },
 )
 
 const trendsSlice = createSlice({
@@ -66,6 +73,15 @@ const trendsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
+      .addCase(seedThreadFromTrend.pending, (state, action) => {
+        state.seedingTopicId = action.meta.arg.topicId
+      })
+      .addCase(seedThreadFromTrend.fulfilled, (state) => {
+        state.seedingTopicId = null
+      })
+      .addCase(seedThreadFromTrend.rejected, (state) => {
+        state.seedingTopicId = null
+      })
       .addCase(fetchTrends.pending, (state) => {
         state.loading = true
         state.error = null

@@ -106,6 +106,7 @@ import {
   needsConceptRescue,
   scrubImageRefusals,
 } from './thumbnail-intent';
+import { autoImageMetadata } from './thumbnail-concepts';
 import { THUMBNAIL_MARKDOWN } from './studio/studio.prompts';
 import { ThumbnailStyleService } from '../openai/thumbnail-styles/thumbnail-style.service';
 import { NewsTag, STYLE_TITLES, ThumbnailStyleId, isThumbnailStyle, twoLines } from '../openai/thumbnail-styles/style-plan';
@@ -116,6 +117,8 @@ const THREAD_EXPIRY_DAYS = 7;
 
 /** Auto-fired thumbnail generations currently running, keyed thread:message:concept. */
 const THUMBNAIL_IN_FLIGHT = new Map<string, number>();
+/** Longer than the slowest image (retries included): the lock is released as soon as the image is done. */
+const THUMBNAIL_LOCK_MS = 12 * 60 * 1000;
 
 @Injectable()
 export class ChatService {
@@ -721,9 +724,7 @@ export class ChatService {
       content: finalContent,
       metadata: {
         category: resolvedSkill,
-        ...(autoImages && finalContent.includes('THUMBNAILS_START')
-          ? { autoImages: true }
-          : {}),
+        ...autoImageMetadata(autoImages, finalContent),
         ...(sources.length > 0 ? { sources } : {}),
       },
       createdAt: new Date(),
@@ -738,6 +739,7 @@ export class ChatService {
         totalCachedTokens: aiResponse.usage?.cachedTokens || 0,
       },
     });
+    if (assistantMessage.metadata?.imagesPending) this.imageJobsListener?.();
 
     // Store in ChromaDB
     try {
@@ -801,6 +803,8 @@ export class ChatService {
   async *streamMessage(
     threadId: string,
     dto: SendMessageDto,
+    /** Set by the Stop button. Leaving the chat does not set it: the reply is still wanted. */
+    control?: { stopped?: boolean },
   ): AsyncGenerator<{
     type: string;
     content?: string;
@@ -809,6 +813,8 @@ export class ChatService {
     title?: string;
     category?: string;
     autoImages?: boolean;
+    serverImages?: boolean;
+    imageJobs?: Record<string, any>;
     code?: string;
     finalContent?: string;
   }> {
@@ -1196,6 +1202,7 @@ export class ChatService {
     };
     let sources: any[] = [];
     let savedThread: any = null;
+    let imageMeta: ReturnType<typeof autoImageMetadata> = {};
 
     // Auto-lite refresh: if trends are stale/empty, refresh in background
     if (!this.areTrendsFresh(skillContext.trendingTopics)) {
@@ -1422,7 +1429,7 @@ export class ChatService {
       // script was done but before the rest was written. Nobody is listening any more, but the second
       // script is part of the answer, so finish it here instead of saving half a reply. The chat's
       // recovery polling shows it when the client comes back.
-      if (dualWanted && scriptStreamed && !tailDone && isFullScript(fullContent)) {
+      if (dualWanted && scriptStreamed && !tailDone && !control?.stopped && isFullScript(fullContent)) {
         if (!bulletBlock) {
           const out: { block: string | null; usage?: TokenUsage } = { block: null };
           try {
@@ -1459,17 +1466,15 @@ export class ChatService {
       if (fullContent && fullContent.trim().length > 0) {
         fullContent = this.capSavedTitle(this.cleanSavedScript(fullContent, threadId), threadId);
         try {
+          // A stopped reply asks for nothing more: its cards keep their 1-Click buttons.
+          imageMeta = control?.stopped ? {} : autoImageMetadata(autoImages, fullContent);
           const assistantMessage: Message = {
             role: 'assistant',
             content: fullContent,
             metadata: {
               category: resolvedSkill,
-              // Auto-fire signal: the frontend generates both package
-              // thumbnails in parallel when this is set AND the message
-              // actually contains a THUMBNAILS block (guard below).
-              ...(autoImages && fullContent.includes('THUMBNAILS_START')
-                ? { autoImages: true }
-                : {}),
+              // The thumbnails this reply promised: the server makes them (see thumbnail-auto.service).
+              ...imageMeta,
               ...(sources.length > 0 ? { sources } : {}),
               // Both scripts live in this one message (the client saves each independently).
               ...(fullContent.includes(BULLET_SCRIPT_START) ? { dualScript: true } : {}),
@@ -1510,6 +1515,7 @@ export class ChatService {
             updateOps,
             { new: true },
           );
+          if ('imagesPending' in imageMeta) this.imageJobsListener?.();
 
           // Store in ChromaDB
           try {
@@ -1559,17 +1565,14 @@ export class ChatService {
         savedThread?.messages?.[
           savedThread.messages.length - 1
         ]?._id?.toString();
-      // autoImages only when the final content actually carried a THUMBNAILS
-      // block — mirrors the persisted metadata guard (stream retries safe).
-      const emitAutoImages =
-        autoImages && (fullContent?.includes('THUMBNAILS_START') ?? false);
       yield {
         type: 'done',
         messageId: lastMsgId,
         usage: finalUsage,
         title: savedThread.title,
         category: resolvedSkill,
-        ...(emitAutoImages ? { autoImages: true } : {}),
+        // exactly what was saved on the message, so the live view shows the same state as a reload
+        ...imageMeta,
         // The live view streamed the bullet script after the full script's footage and notes; send the
         // saved order so the two script cards sit together exactly as they will after a reload.
         ...(bulletAttempted || rescuedConcepts ? { finalContent: fullContent } : {}),
@@ -1976,9 +1979,7 @@ export class ChatService {
       content: aiResponse.content,
       metadata: {
         category: rescuedUpload ? 'thumbnail' : resolvedSkill,
-        ...((autoImages || rescuedUpload) && aiResponse.content.includes('THUMBNAILS_START')
-          ? { autoImages: true }
-          : {}),
+        ...autoImageMetadata(autoImages || rescuedUpload, aiResponse.content),
       },
       createdAt: new Date(),
     };
@@ -1992,6 +1993,7 @@ export class ChatService {
         totalCachedTokens: aiResponse.usage?.cachedTokens || 0,
       },
     });
+    if (assistantMsg.metadata?.imagesPending) this.imageJobsListener?.();
 
     // Store in ChromaDB
     try {
@@ -3239,7 +3241,7 @@ Hard rules:
           message: 'This thumbnail is already being generated.',
         };
       }
-      THUMBNAIL_IN_FLIGHT.set(key, Date.now() + 3 * 60 * 1000);
+      THUMBNAIL_IN_FLIGHT.set(key, Date.now() + THUMBNAIL_LOCK_MS);
     }
     try {
       return await this.runThumbnailGeneration(threadId, dto);
@@ -5218,6 +5220,13 @@ Hard rules:
   }
 
   /** "Concept 1" -> "concept_1": a safe key for a concept inside message metadata. */
+  private imageJobsListener?: () => void;
+
+  /** The image worker asks to be told when a saved reply is waiting for its thumbnails. */
+  onImageJobsQueued(listener: () => void) {
+    this.imageJobsListener = listener;
+  }
+
   private conceptKey(conceptTitle?: string): string {
     return String(conceptTitle || 'concept').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'concept';
   }

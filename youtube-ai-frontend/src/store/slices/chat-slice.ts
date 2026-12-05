@@ -1,5 +1,5 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit'
-import type { Thread, ThreadListItem, Message, ThreadCategory } from '@/types/chat'
+import type { Thread, ThreadListItem, Message, ThreadCategory, ImageJobs } from '@/types/chat'
 import api from '@/lib/api'
 
 interface ChatState {
@@ -147,7 +147,7 @@ const chatSlice = createSlice({
         }
       }
     },
-    finalizeStreamedMessage(state, action: PayloadAction<{ content: string; messageId?: string; category?: string; title?: string; autoImages?: boolean; runId?: string }>) {
+    finalizeStreamedMessage(state, action: PayloadAction<{ content: string; messageId?: string; category?: string; title?: string; autoImages?: boolean; runId?: string; imageJobs?: ImageJobs }>) {
       if (state.activeThread) {
         state.activeThread.messages.push({
           id: action.payload.messageId || `streamed_${Date.now()}`,
@@ -158,6 +158,7 @@ const chatSlice = createSlice({
           metadata: {
             ...(action.payload.category ? { category: action.payload.category } : {}),
             ...(action.payload.autoImages ? { autoImages: true } : {}),
+            ...(action.payload.imageJobs ? { serverImages: true, imagesPending: true, imageJobs: action.payload.imageJobs } : {}),
             ...(action.payload.runId ? { runId: action.payload.runId, executionVersion: 1 } : {}),
           },
         })

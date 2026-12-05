@@ -33,6 +33,9 @@ import {
 
 const TREND_HISTORY_DAYS = 14;
 
+/** How long after a trend chat was made another click on the same topic still opens that one. */
+const SEED_REPEAT_MS = 2 * 60 * 1000;
+
 @Injectable()
 export class TrendsService implements OnModuleInit {
   private readonly logger = new Logger(TrendsService.name);
@@ -1303,7 +1306,30 @@ Use these recent videos as a reference for what topics and angles this channel c
     return created;
   }
 
+  /** Trend chats being written, or written moments ago, by channel and topic. */
+  private readonly seeding = new Map<string, Promise<any>>();
+
+  /**
+   * Writing a trend chat takes a minute or two. A second click on the same topic in that time (or
+   * from another tab) gets the same chat instead of starting another one with its own images.
+   */
   async seedThread(channelId: string, topicId: string) {
+    const key = `${channelId}:${topicId}`;
+    const running = this.seeding.get(key);
+    if (running) return running;
+    const seeded = this.createSeededThread(channelId, topicId);
+    this.seeding.set(key, seeded);
+    seeded.then(
+      () => {
+        setTimeout(() => this.seeding.delete(key), SEED_REPEAT_MS).unref?.();
+      },
+      // a failed one can be tried again at once
+      () => this.seeding.delete(key),
+    );
+    return seeded;
+  }
+
+  private async createSeededThread(channelId: string, topicId: string) {
     const oid = new Types.ObjectId(channelId);
     const topic = await this.trendingTopicModel
       .findOne({ _id: topicId, $or: [{ channelId: oid }, { channelId }] })

@@ -5,7 +5,7 @@ import { Image, Palette, Sparkles, Loader2, ExternalLink, Wand2, Monitor, Smartp
 import type { ThumbnailConcept } from '@/lib/content-detector'
 import api, { formatAssetUrl } from '@/lib/api'
 import { useAppDispatch, useAppSelector } from '@/store/hooks'
-import { selectThread } from '@/store/slices/chat-slice'
+import { selectThread, refreshThreadSilent } from '@/store/slices/chat-slice'
 import { toast } from 'sonner'
 import { ThumbnailCustomizerModal } from './thumbnail-customizer-modal'
 
@@ -53,6 +53,10 @@ const STYLE_INFO = {
 /** The name an image is saved under, and the key a waiting-for-photo note is saved under. */
 const slotTitle = (concept: ThumbnailConcept, idx: number) => (concept.style ? STYLE_TITLES[concept.style] : `Concept ${idx + 1}`)
 const slotKey = (concept: ThumbnailConcept, idx: number) => slotTitle(concept, idx).toLowerCase().replace(/[^a-z0-9]+/g, '_')
+
+/** How often, and for how long at most, an open card asks whether the server has finished its images. */
+const JOB_POLL_MS = 5000
+const JOB_POLL_LIMIT_MS = 20 * 60 * 1000
 
 /** Two written concepts get the two extra styles (16:9 only). */
 function withStyleSlots(concepts: ThumbnailConcept[], vertical: boolean): ThumbnailConcept[] {
@@ -154,8 +158,63 @@ export function ThumbnailCard({
     }
   }, [messageImages, slots])
 
+  const savedMessage = (activeThread?.messages || []).find((m) => (m._id || m.id) === messageId)
+  // The server makes these images itself; the card only shows how far it is.
+  const serverManaged = !!savedMessage?.metadata?.serverImages
+  const jobs = savedMessage?.metadata?.imageJobs
+  const jobFor = (idx: number) => (slots[idx] ? jobs?.[slotKey(slots[idx], idx)] : undefined)
+  const pendingSlots = slots
+    .map((_, idx) => idx)
+    .filter((idx) => !generatedImages[idx] && ['queued', 'running'].includes(jobFor(idx)?.status || ''))
+  const hasPending = pendingSlots.length > 0
+  const chatBusy = useAppSelector((s) => s.chat.sending || !!s.chat.streamingContent)
+
+  // Ask for the saved chat while the server is still drawing. Not while a new reply is streaming:
+  // the refresh would replace the message list under it.
+  useEffect(() => {
+    if (!hasPending || chatBusy || !activeThreadId) return
+    const startedAt = Date.now()
+    const interval = setInterval(() => {
+      if (Date.now() - startedAt > JOB_POLL_LIMIT_MS) return clearInterval(interval)
+      void dispatch(refreshThreadSilent(activeThreadId))
+    }, JOB_POLL_MS)
+    return () => clearInterval(interval)
+  }, [hasPending, chatBusy, activeThreadId, dispatch])
+
+  // The gallery shows its "generating" placeholders while this card's images are on the way.
+  const announcedRef = useRef(false)
+  const finishRef = useRef(onFinishGenerate)
+  useEffect(() => {
+    finishRef.current = onFinishGenerate
+  })
+  useEffect(() => {
+    if (!autoGenerate || !serverManaged) return
+    if (hasPending && !announcedRef.current) {
+      announcedRef.current = true
+      onStartGenerate?.(pendingSlots.map((idx) => `Concept ${idx + 1}`).join(', '), pendingSlots.length)
+    } else if (!hasPending && announcedRef.current) {
+      announcedRef.current = false
+      onFinishGenerate?.()
+      const failed = slots.filter((_, idx) => jobFor(idx)?.status === 'failed').length
+      const waiting = slots.filter((c, idx) => savedMessage?.metadata?.waitingPhotos?.[slotKey(c, idx)]?.length).length
+      if (failed) toast.error(`${failed} thumbnail${failed > 1 ? 's' : ''} failed — use 1-Click Generate to retry`)
+      else if (waiting) toast.info(`${waiting} waiting for a photo — upload one or choose "Make it without" on the card.`)
+      else toast.success('Thumbnails ready — pick your winner!')
+    }
+    // only the change between "on the way" and "finished" matters here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoGenerate, serverManaged, hasPending])
+  // leaving the chat mid-way must not leave the gallery placeholder behind
+  useEffect(
+    () => () => {
+      if (announcedRef.current) finishRef.current?.()
+      announcedRef.current = false
+    },
+    [],
+  )
+
   // A concept that stopped for a missing photo keeps saying so after a reload (the server saved who is missing).
-  const waitingFromServer = (activeThread?.messages || []).find((m) => m._id === messageId)?.metadata?.waitingPhotos
+  const waitingFromServer = savedMessage?.metadata?.waitingPhotos
   useEffect(() => {
     if (!waitingFromServer || !slots) return
     setNeedsPhoto((prev) => {
@@ -282,7 +341,8 @@ export function ThumbnailCard({
   // owned by the server. A ref guard stops double-fire across re-renders.
   const autoFiredRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!autoGenerate || !messageId) return
+    // only replies saved without server jobs (server images switched off, or older chats) are made from here
+    if (!autoGenerate || !messageId || serverManaged) return
     if (!slots || slots.length === 0) return
     if (autoFiredRef.current === messageId) return
     autoFiredRef.current = messageId
@@ -299,7 +359,7 @@ export function ThumbnailCard({
     }
     // Two written concepts plus the two extra styles, all in parallel.
     // A concept already waiting for a photo is not retried by itself (it would only stop again).
-    const waiting = (activeThread?.messages || []).find((m) => m._id === messageId)?.metadata?.waitingPhotos
+    const waiting = savedMessage?.metadata?.waitingPhotos
     const targets = slots
       .slice(0, 4)
       .map((concept, idx) => ({ concept, idx }))
@@ -423,7 +483,8 @@ export function ThumbnailCard({
           const hostImg = typeof imgData === 'object' ? imgData?.selectedHostImage : undefined
           const logoPos = typeof imgData === 'object' ? imgData?.logoPosition : undefined
           const currentRatio = (imgData as any)?.aspectRatio || selectedAspectRatio
-          const isGenerating = generatingIdxs.has(idx)
+          const isGenerating = generatingIdxs.has(idx) || pendingSlots.includes(idx)
+          const job = generatedUrl ? undefined : jobFor(idx)
 
           return (
             <div
@@ -502,7 +563,15 @@ export function ThumbnailCard({
                     &ldquo;{concept.text}&rdquo;
                   </div>
                 )}
-                {skipNotes[idx] && <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{skipNotes[idx]}</p>}
+                {(skipNotes[idx] || (job?.status === 'skipped' && job.note)) && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{skipNotes[idx] || job?.note}</p>
+                )}
+                {job?.status === 'failed' && !isGenerating && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">This one didn’t finish. Press 1-Click Generate to try again.</p>
+                )}
+                {pendingSlots.includes(idx) && (
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Being made on the server. You can leave this chat and come back.</p>
+                )}
                 {!!imgData?.notes?.length && <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">{imgData.notes.join(' ')}</p>}
               </div>
 

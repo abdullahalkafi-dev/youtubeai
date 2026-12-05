@@ -610,6 +610,11 @@ class ApiClient {
     return this.post<SendMessageResponse>(`/api/threads/${threadId}/messages`, { content, skill })
   }
 
+  /** The Stop button. Only closing the stream no longer stops the reply: leaving a chat must not lose it. */
+  async stopReply(threadId: string) {
+    return this.post<{ stopped: boolean }>(`/api/threads/${threadId}/messages/stop`, {})
+  }
+
   async sendMessageStream(
     threadId: string,
     content: string,
@@ -624,6 +629,8 @@ class ApiClient {
       runId?: string,
       /** The saved message text, sent when it differs in order from what streamed (two-script messages). */
       finalContent?: string,
+      /** Set when the server is making the thumbnails itself. */
+      imageJobs?: Record<string, any>,
     ) => void,
     onError: (error: string) => void,
     signal?: AbortSignal,
@@ -682,7 +689,7 @@ class ApiClient {
               } else if (data.type === 'chunk' && data.content) {
                 onChunk(data.content)
               } else if (data.type === 'done') {
-                onDone(data.messageId, data.usage, data.title, data.category, data.autoImages, undefined, data.finalContent)
+                onDone(data.messageId, data.usage, data.title, data.category, data.autoImages, undefined, data.finalContent, data.serverImages ? data.imageJobs : undefined)
                 streamDone = true
                 break
               } else if (data.type === 'error') {

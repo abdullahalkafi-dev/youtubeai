@@ -15,6 +15,7 @@ import {
   Res,
   Sse,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
@@ -40,12 +41,24 @@ const ALLOWED_UPLOAD_MIMES = [
 @Controller()
 @UseGuards(JwtAuthGuard, ChannelOwnershipGuard)
 export class ChatController {
+  private readonly logger = new Logger(ChatController.name);
+
   constructor(
     private readonly chatService: ChatService,
     private readonly studio: StudioService,
     private readonly studioRouter: StudioRouter,
     private readonly dictation: DictationService,
   ) {}
+
+  /** Replies being written right now, so the Stop button can reach one. */
+  private readonly liveReplies = new Map<string, { stopped: boolean }>();
+
+  @Post('threads/:id/messages/stop')
+  stopReply(@Param('id') id: string) {
+    const reply = this.liveReplies.get(id);
+    if (reply) reply.stopped = true;
+    return { stopped: !!reply };
+  }
 
   // ---- Dictate my own bullets: record -> transcribe, his bullet card, the full script, or both into a chat ----
 
@@ -123,26 +136,33 @@ export class ChatController {
     @Body() dto: SendMessageDto,
   ): Observable<any> {
     return new Observable((subscriber: Subscriber<any>) => {
-      let isAborted = false;
+      let listening = true;
+      const control = { stopped: false };
       (async () => {
         try {
-          const generator = (await this.studioRouter.useStudio(id, dto))
+          const studio = await this.studioRouter.useStudio(id, dto);
+          if (!studio) this.liveReplies.set(id, control);
+          const generator = studio
             ? this.studio.stream(id, dto)
-            : this.chatService.streamMessage(id, dto);
+            : this.chatService.streamMessage(id, dto, control);
           for await (const chunk of generator) {
-            if (isAborted) break;
-            if (!isAborted) {
-              subscriber.next({ data: chunk });
-            }
+            if (control.stopped) break;
+            // A client who leaves the chat still wants the answer: keep writing it so it is saved
+            // whole. (A studio run lives on the server by itself, so its view can simply close.)
+            if (listening) subscriber.next({ data: chunk });
+            else if (studio) break;
           }
-          if (!isAborted) subscriber.complete();
-        } catch (error) {
-          if (!isAborted) subscriber.error(error);
+          if (listening) subscriber.complete();
+        } catch (error: any) {
+          if (listening) subscriber.error(error);
+          else this.logger.warn(`Thread ${id}: reply failed after the client left (${error?.message || error})`);
+        } finally {
+          if (this.liveReplies.get(id) === control) this.liveReplies.delete(id);
         }
       })();
 
       return () => {
-        isAborted = true;
+        listening = false;
       };
     });
   }

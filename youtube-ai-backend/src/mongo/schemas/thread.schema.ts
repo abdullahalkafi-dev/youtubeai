@@ -21,6 +21,10 @@ export class Message {
     /** Set when the package skill emitted a THUMBNAILS block at high routing
      *  confidence — the frontend auto-generates both images in parallel. */
     autoImages?: boolean;
+    /** The server makes this reply's thumbnails: one job per card until its image exists. */
+    serverImages?: boolean;
+    imagesPending?: boolean;
+    imageJobs?: Record<string, { title: string; status: string; attempts: number; note?: string; notBefore?: Date }>;
     /** Concepts that stopped because a real person has no photo yet, by concept key (concept_1): who is missing.
      *  Saved so the card still says why after a reload; cleared when that concept gets its image. */
     waitingPhotos?: Record<string, Array<{ name: string; role: string }>>;
@@ -122,4 +126,5 @@ export class Thread {
 export const ThreadSchema = SchemaFactory.createForClass(Thread);
 ThreadSchema.index({ channelId: 1, status: 1, updatedAt: -1 });
 ThreadSchema.index({ channelId: 1, videoId: 1 });
+ThreadSchema.index({ 'messages.metadata.imagesPending': 1 }, { sparse: true });
 

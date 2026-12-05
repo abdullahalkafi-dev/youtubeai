@@ -60,7 +60,7 @@ describe('a photo sent with a thumbnail ask (upload path)', () => {
   it('flags the reply for auto-generated images when the router is sure', async () => {
     const service = uploadService({ intent: 'thumbnail', confidence: 0.9 }, thumbnailReply);
     await service.handleFileUpload('t', file, 'make me a thumbnail with this photo');
-    expect(savedAssistant(service).metadata).toEqual({ category: 'thumbnail', autoImages: true });
+    expect(savedAssistant(service).metadata).toMatchObject({ category: 'thumbnail', autoImages: true, serverImages: true });
   });
 
   it('still flags it when the router failed (0.5) but the client said "thumbnail"', async () => {

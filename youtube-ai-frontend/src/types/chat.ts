@@ -31,6 +31,8 @@ export interface ChatAttachment {
   extractedText?: string
 }
 
+export type ImageJobs = Record<string, { title: string; status: 'queued' | 'running' | 'failed' | 'skipped'; note?: string }>
+
 export interface Message {
   id: string
   _id?: string
@@ -42,6 +44,10 @@ export interface Message {
     category?: string
     /** Package skill at high confidence — auto-generates 2 thumbnails in parallel. */
     autoImages?: boolean
+    /** The server makes this reply's thumbnails: one job per card until its image exists. */
+    serverImages?: boolean
+    imagesPending?: boolean
+    imageJobs?: ImageJobs
     /** Concepts stopped for a missing real-person photo (key concept_1, concept_2...), saved so a reload still says why. */
     waitingPhotos?: Record<string, { name: string; role: string }[]>
     runId?: string
