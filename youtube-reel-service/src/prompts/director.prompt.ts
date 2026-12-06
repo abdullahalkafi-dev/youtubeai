@@ -143,7 +143,7 @@ export function buildDirectorUser(input: {
     `Brief: "${input.brief}"`,
     `Return up to ${input.requestCount} candidate reels (the best ${input.targetReels} will be kept after review).`,
     input.finalMaxSec
-      ? `Footage per reel: ${input.minSec}-${input.maxSec} s (sweet spot ≈ ${sweet} s) — the clips added up. The FINISHED reel is ${input.finalMinSec}-${input.finalMaxSec} s after pauses are cut and the voice sped up; ${input.finalMaxSec} s is a hard limit.`
+      ? `Footage per reel: ${input.minSec}-${input.maxSec} s — the clips added up. The story decides where inside this range a reel lands: a complete story of ${Math.round(input.minSec * 1.2)} s of footage is as good as one of ${Math.round(input.maxSec * 0.9)} s, and nothing is stretched, repeated or stitched together to reach a longer length. The FINISHED reel is ${input.finalMinSec}-${input.finalMaxSec} s after pauses are cut and the voice sped up; ${input.finalMaxSec} s is a hard limit.`
       : `Duration per reel: ${input.minSec}-${input.maxSec} s (sweet spot ≈ ${sweet} s).`,
     `Cross-video reels allowed: ${input.allowCrossVideo ? 'yes (only when clearly stronger)' : 'no'}.`,
     '',
@@ -176,7 +176,8 @@ export function longDirector(finalMinSec: number, finalMaxSec: number): string {
   const beat = finalMaxSec > 120 ? 20 : 15;
   return `
 
-LONG FORMAT (these reels finish at ${finalMinSec}-${finalMaxSec} seconds${minutes ? ', two to three minutes' : ''}; the client's stories were being cut off at 30-40 s and felt rushed):
+LONG FORMAT (these reels finish at ${finalMinSec}-${finalMaxSec} seconds${minutes ? ' and the STORY DECIDES the length (client, 2026-12-06): a complete story of a minute and a half is as good as one of two and a half minutes' : ''}; the client's stories were being cut off at 30-40 s and felt rushed):
+- Choose the length the story needs. NEVER join separate passages, add a tangent or repeat a point just to make the reel longer: a shorter reel that is one clean, complete story beats a longer one that was stitched together.
 - Build ONE COMPLETE STORY: setup -> build -> payoff -> close. ${minutes ? 'At this length a reel is a short documentary of ONE incident: the viewer stays because the story keeps unfolding.' : ''} Do not stop where a 35-second reel would stop; let the incident play out to the line that lands (the verdict, the consequence, the lesson he draws from it).
 - You may join the passages on either side of a mined moment (the material shows the transcript around each moment) when the story continues there. A long reel may hold 2-${clips} clips, but only when each cut removes a tangent, a repeat or a stretch of chat with the audience.
 - The first line still decides the reel, exactly as in rule 1. A longer reel makes the opening MORE important, not less: no slow warm-up.

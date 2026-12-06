@@ -89,6 +89,8 @@ const EnvSchema = z.object({
   REEL_MAX_SOURCES_PER_CAMPAIGN: int(10),
   REEL_TOKEN_BUDGET: int(3_000_000),
   REEL_RANGE_COOLDOWN_DAYS: int(120),
+  // Moments the director was shown in a daily campaign that made no reel rest this many days (0 = off): Dec 3-6 2026 the same footage was retried every day (about 60% of the tokens spent on campaigns that made nothing).
+  REEL_FAIL_REST_DAYS: int(3),
   REEL_MIN_FREE_DISK_GB: int(10),
   REEL_DOWNLOAD_DAILY_CAP: int(40),
   REEL_SOURCE_CACHE_GB: int(40),
@@ -107,7 +109,8 @@ const EnvSchema = z.object({
   // 2026-11-30); 'short' = the old 30-60 s of footage. Only campaigns created AFTER a change get the new length; reels already made keep theirs.
   REEL_LENGTH_MODE: z.enum(['short', 'long']).default('long'),
   // Length of the FINISHED file (after pause cuts, speed-up and the ending sound): 2 to 3 minutes (client decision 2026-12-01). The maximum must stay 5 s under the shortest platform limit (YouTube turns a Short of 3:00 into a normal video); the service refuses to start otherwise.
-  REEL_FINAL_MIN_SEC: int(120),
+  // Client decision 2026-12-06: 2-3 minutes is not a fixed rule, the story decides (80-90 s is fine when the story fits). 2026-12-01 to 12-05 the floor was 120 s and 16 of 27 campaigns made nothing (stitching passages to reach the floor).
+  REEL_FINAL_MIN_SEC: int(60),
   REEL_FINAL_MAX_SEC: int(175),
   // Measure word times on the reel's own audio (one short transcription per render) so cuts, captions and pictures sit on the voice.
   REEL_STT_REALIGN: bool(true),

@@ -168,8 +168,12 @@ export class ComposerService {
       .find({ youtubeId: { $in: [...keyByYt.keys()] }, promptVersion: MINING_VERSION, status: { $ne: 'retired' } })
       .select('+embedding')
       .lean();
-    const usable = all.filter((m) => !(m.status === 'used' && m.lastUsedAt && Date.now() - new Date(m.lastUsedAt).getTime() < cooldownMs));
-    if (!usable.length) throw new FatalJobError('Every strong moment in these videos was already used in earlier reels.');
+    const notUsedRecently = all.filter((m) => !(m.status === 'used' && m.lastUsedAt && Date.now() - new Date(m.lastUsedAt).getTime() < cooldownMs));
+    if (!notUsedRecently.length) throw new FatalJobError('Every strong moment in these videos was already used in earlier reels.');
+    // Footage a daily campaign already showed the director without getting one reel rests for a few days (no tokens are spent on it again).
+    const rested = await this.restedMoments(campaign);
+    const usable = rested.size ? notUsedRecently.filter((m) => !rested.has(String(m._id))) : notUsedRecently;
+    if (!usable.length) throw new FatalJobError(`Every moment in these videos was shown to the director in the last ${this.cfg.REEL_FAIL_REST_DAYS} days by a campaign that made no reel, so they rest for now (no tokens spent).`);
 
     let qv: number[] = [];
     try {
@@ -337,7 +341,13 @@ export class ComposerService {
       },
     );
     if (!finals.length) {
-      const issues = allCands.flatMap((c) => c.review?.issues ?? c.lastErrors).slice(0, 5).join(' | ');
+      // These footage moments rest for REEL_FAIL_REST_DAYS (daily campaigns only; see restedMoments).
+      await this.campaigns.updateOne({ _id: campaign._id }, { $set: { shownMomentIds: [...shown] } });
+      // One line per idea WITH its scores: the critic's first note is sometimes a compliment (Dec 2026), so the note alone does not say why it failed.
+      const issues = allCands
+        .slice(0, 6)
+        .map((c) => `${c.ref} ${c.review ? this.weakness(c) : 'not reviewed'}: ${(c.review?.issues ?? c.lastErrors).slice(0, 2).join('; ') || 'no note'}`)
+        .join(' | ');
       throw new FatalJobError(`No reel cleared the quality bar after ${rounds} round(s) over ${shown.size} moments (the footage does not say what this topic needs). Main issues: ${issues || 'weak material for this brief'}`);
     }
 
@@ -559,7 +569,7 @@ export class ComposerService {
       if (pool.includes(c)) continue;
       if (!c.asm.ok) drop(c, `Invalid cut: ${c.asm.errors[0] ?? 'structural check failed'}`);
       else if (!c.review) drop(c, 'Not reviewed by the critic');
-      else if (c.review.verdict === 'drop') drop(c, `Critic dropped it: ${c.review.issues[0] ?? 'weak material'}`);
+      else if (c.review.verdict === 'drop') drop(c, `Critic dropped it (${this.weakness(c)}): ${c.review.issues[0] ?? 'weak material'}`);
       else drop(c, `Below the quality bar (${this.weakness(c)})`);
     }
     pool.sort((a, b) => (b.overall ?? 0) - (a.overall ?? 0));
@@ -687,6 +697,22 @@ export class ComposerService {
 
   private keepBar(campaign: { origin?: string }) {
     return campaign.origin === 'daily' ? MIN_KEEP_DAILY : MIN_KEEP;
+  }
+
+  /**
+   * Moments the director was shown in a recent DAILY campaign of this channel that ended with no reel. The same newest videos came back
+   * every day and failed the same way (Dec 3-6 2026: about 1.4M of 2.4M tokens). Only campaigns that recorded `shownMomentIds` count, so
+   * footage that failed under an older rule is tried again. Manual campaigns are never limited.
+   */
+  async restedMoments(campaign: { _id?: unknown; origin?: string; channelId: Types.ObjectId }): Promise<Set<string>> {
+    const days = this.cfg.REEL_FAIL_REST_DAYS;
+    if (!days || campaign.origin !== 'daily') return new Set();
+    const since = new Date(Date.now() - days * 86_400_000);
+    const rows = await this.campaigns
+      .find({ channelId: campaign.channelId, origin: 'daily', status: 'failed', createdAt: { $gte: since }, ...(campaign._id ? { _id: { $ne: campaign._id } } : {}) })
+      .select('shownMomentIds')
+      .lean();
+    return new Set(rows.flatMap((r) => r.shownMomentIds ?? []));
   }
 
   private cooldownDays(campaign: { origin?: string }) {

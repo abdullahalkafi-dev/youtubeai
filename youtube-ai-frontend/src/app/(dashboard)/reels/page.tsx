@@ -16,7 +16,7 @@ import { DailyPanel } from '@/components/reels/daily-panel'
 import { FacebookPanel } from '@/components/reels/facebook-panel'
 import { InstagramPanel } from '@/components/reels/instagram-panel'
 import { DeleteCampaignDialog } from '@/components/reels/delete-campaign-dialog'
-import { CampaignStatusBadge, campaignStatusLine, compact, timeAgo } from '@/components/reels/reel-ui'
+import { CampaignStatusBadge, campaignStatusLine, compact, timeAgo, visibleCampaigns } from '@/components/reels/reel-ui'
 
 type Tab = 'campaigns' | 'daily' | 'library' | 'performance' | 'facebook' | 'instagram' | 'coverage'
 const LIBRARY_FILTERS: Array<{ id: ReelStatus | 'all'; label: string }> = [
@@ -147,11 +147,11 @@ export default function ReelsPage() {
           <div className="flex justify-center py-16">
             <Loader2 className="w-6 h-6 animate-spin text-amber-500" />
           </div>
-        ) : campaigns.length === 0 ? (
+        ) : visibleCampaigns(campaigns).length === 0 ? (
           <Empty icon={<Clapperboard className="w-8 h-8" />} title="No campaigns yet" body="Start one with a topic, a person or a theme — e.g. “viral reels about prison intake”." />
         ) : (
           <div className="space-y-3">
-            {campaigns.map((c) => (
+            {visibleCampaigns(campaigns).map((c) => (
               <Link
                 key={c.id}
                 href={`/reels/${c.id}`}

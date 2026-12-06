@@ -40,7 +40,8 @@ const CAMPAIGN_STATUS: Record<CampaignStatus, { label: string; cls: string }> = 
   rendering: { label: 'Rendering', cls: 'bg-amber-500/10 text-amber-500' },
   completed: { label: 'Completed', cls: 'bg-emerald-500/10 text-emerald-500' },
   partial: { label: 'Partly done', cls: 'bg-lime-500/10 text-lime-600' },
-  failed: { label: 'Failed', cls: 'bg-red-500/10 text-red-500' },
+  // calm, never red: a campaign that found nothing worth a reel is not an error the client has to act on
+  failed: { label: 'No reels made', cls: 'bg-zinc-500/10 text-zinc-500' },
   cancelled: { label: 'Cancelled', cls: 'bg-zinc-500/10 text-zinc-400' },
 }
 
@@ -84,6 +85,15 @@ export function campaignStatusLine(c: { status: CampaignStatus; origin?: string;
       : "This footage didn't give usable reels. Try another topic or video."
   }
   return c.progress?.message ?? ''
+}
+
+/**
+ * Campaigns the client sees in the list. A DAILY campaign that made nothing is the system's own try (it already moves on to other footage and
+ * the developer report records it), so it is not shown: the list stays about reels, not about misses. A campaign the client started himself
+ * always shows, with a calm line.
+ */
+export function visibleCampaigns<T extends { status: CampaignStatus; origin?: string }>(list: T[]): T[] {
+  return list.filter((c) => !(c.status === 'failed' && c.origin === 'daily'))
 }
 
 /** Activity lines worth showing the client: the steps, without the AI's working notes, warnings or errors. */

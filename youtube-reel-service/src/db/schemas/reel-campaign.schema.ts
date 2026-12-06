@@ -123,6 +123,8 @@ export class ReelCampaign {
 
   /** Every reel idea the AI proposed, with what happened to it — answers "why only N reels?". */
   @Prop({ type: [Object], default: [] }) candidates: CandidateLedgerEntry[];
+  /** Moments the director was shown in a campaign that made NO reel (written only then): the next daily campaigns rest them for REEL_FAIL_REST_DAYS. */
+  @Prop({ type: [String], default: [] }) shownMomentIds?: string[];
 
   @Prop({ type: [Object], default: [] }) log: Array<{ at: Date; level: 'info' | 'warn' | 'error'; msg: string }>;
 

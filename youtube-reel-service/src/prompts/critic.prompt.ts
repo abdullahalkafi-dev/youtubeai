@@ -107,5 +107,5 @@ LONG FORMAT (this reel finishes at ${finalMinSec}-${finalMaxSec} seconds, so the
 - Judge payoff and ending strictly: a long reel that stops before the story lands, or ends on a setup for something not shown, scores payoff 5 at most.
 - retention: look for dead stretches (repeated points, a tangent, a recap, chat with the audience, a second unrelated story). Every ${beat} seconds must move the story forward; a slow middle scores retention 6 at most. A first line that is a warm-up scores hook 5 at most.
 - A clean cut that removes a tangent is good; a cut that makes the story jump is a flow fault. Suggest the exact line change under "revise".
-- Do not penalise length itself: ${finalMinSec}-${finalMaxSec} seconds is the requested size.`;
+- Do not penalise length itself: ${finalMinSec}-${finalMaxSec} seconds is the requested size, and the story decides where in it a reel lands. A complete story near the short end of that range is NOT a fault; a stretched, repeated or stitched-together story near the long end is.`;
 }
