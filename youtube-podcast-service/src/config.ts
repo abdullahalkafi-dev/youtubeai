@@ -62,6 +62,11 @@ const EnvSchema = z.object({
   PODCAST_REFRESH_DAYS: int(14),
   /** off = live episodes are never changed after publishing. */
   PODCAST_REFRESH: z.enum(['on', 'off']).default('on'),
+  /** on = a video the main app gave no chapters gets them from its YouTube captions with the fast model (needs OPENAI_API_KEY). */
+  PODCAST_AI_CHAPTERS: z.enum(['on', 'off']).default('off'),
+  OPENAI_API_KEY: str(''),
+  OPENAI_BASE_URL: str('https://api.openai.com/v1'),
+  OPENAI_FAST_MODEL: str('gpt-6-luna'),
   /** Empty = any channel in the shared database (there is one). */
   PODCAST_CHANNEL_ID: str(''),
 

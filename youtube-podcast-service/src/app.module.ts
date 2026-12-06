@@ -21,6 +21,8 @@ import {
 } from './db/schemas';
 import { StorageService } from './storage/storage.service';
 import { AudioService } from './pipeline/audio.service';
+import { TranscriptService } from './pipeline/transcript.service';
+import { AiChaptersService } from './pipeline/ai-chapters.service';
 import { BUZZSPROUT, EpisodeService } from './pipeline/episode.service';
 import { PodcastAuthGuard } from './api/auth.guard';
 import { PodcastController } from './api/podcast.controller';
@@ -47,6 +49,8 @@ import { PodcastController } from './api/podcast.controller';
     { provide: BUZZSPROUT, inject: [CONFIG], useFactory: (cfg: AppConfig) => new BuzzsproutClient({ apiKey: cfg.BUZZSPROUT_API_KEY, podcastId: cfg.BUZZSPROUT_PODCAST_ID }) },
     StorageService,
     AudioService,
+    TranscriptService,
+    AiChaptersService,
     EpisodeService,
     PodcastAuthGuard,
   ],

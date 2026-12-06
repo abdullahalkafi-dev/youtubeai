@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import * as fs from 'fs';
@@ -6,9 +6,11 @@ import * as path from 'path';
 import { AppConfig, CONFIG } from '../config';
 import { BuzzsproutClient, BuzzsproutEpisode } from '../buzzsprout/buzzsprout.client';
 import { PodcastEpisode, PodcastEpisodeDocument, PodcastSetting, PodcastSettingDocument, SourceVideo, SourceVideoDocument } from '../db/schemas';
+import { AiChaptersService } from './ai-chapters.service';
 import { AudioService, YouTubeAuthError } from './audio.service';
+import { TranscriptService } from './transcript.service';
 import { buildEpisodeMeta } from './metadata';
-import { mapTime } from './silence';
+import { formatClock, mapTime } from './silence';
 import { VideoUnavailableError } from './ytdlp';
 
 export const BUZZSPROUT = Symbol('BUZZSPROUT_CLIENT');
@@ -33,7 +35,27 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
     @InjectModel(PodcastSetting.name) private readonly settings: Model<PodcastSettingDocument>,
     @InjectModel(SourceVideo.name) private readonly videos: Model<SourceVideoDocument>,
     private readonly audio: AudioService,
+    @Optional() private readonly transcripts?: TranscriptService,
+    @Optional() private readonly ai?: AiChaptersService,
   ) {}
+
+  /**
+   * The chapter fallback for a video whose description has none: YouTube's captions (read from the main app's transcript field, or fetched free
+   * and saved there for the other services) -> the fast model. Chapters come back in the original video's timeline. Never throws.
+   */
+  private async aiChapters(youtubeId: string, title: string, originalSec: number, store: boolean): Promise<Array<{ sec: number; title: string }> | null> {
+    if (!this.ai?.enabled || !this.transcripts) return null;
+    try {
+      const segments = await this.transcripts.youtubeTranscript(youtubeId, { store });
+      if (!segments) return null;
+      const chapters = await this.ai.chapters(title, segments, originalSec);
+      if (chapters) this.logger.log(`Episode ${youtubeId}: ${chapters.length} chapters written from the YouTube captions`);
+      return chapters;
+    } catch (err) {
+      this.logger.warn(`Episode ${youtubeId}: AI chapters skipped (${(err as Error).message.slice(0, 200)})`);
+      return null;
+    }
+  }
 
   onModuleInit() {
     if (!this.cfg.PODCAST_ENABLED) {
@@ -175,12 +197,22 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
       if (!ep.meta) {
         await stage('meta');
         const audio = ep.audio!;
-        ep.meta = buildEpisodeMeta(
-          { youtubeId, title: video.title, description: video.description, tags: video.tags },
-          { mapTime: (t) => mapTime(t, audio.cuts), durationSec: audio.durationSec, maxTags: this.cfg.PODCAST_MAX_TAGS, youtubeLink: this.cfg.PODCAST_YT_LINK },
-        );
-        ep.textFinal = ep.meta.chapters.length >= 3;
-        await this.save(id, { meta: ep.meta, textFinal: ep.textFinal });
+        const base = { youtubeId, title: video.title, description: video.description, tags: video.tags };
+        const opts = { mapTime: (t: number) => mapTime(t, audio.cuts), durationSec: audio.durationSec, maxTags: this.cfg.PODCAST_MAX_TAGS, youtubeLink: this.cfg.PODCAST_YT_LINK };
+        ep.meta = buildEpisodeMeta(base, opts);
+        ep.chaptersSource = ep.meta.chapters.length >= 3 ? 'description' : undefined;
+        if (!ep.chaptersSource && !this.cfg.PODCAST_DRY_RUN) {
+          // The main app has not written chapters yet (its SEO runs once a day): do not wait, make them from the YouTube captions.
+          const ai = await this.aiChapters(youtubeId, video.title, audio.originalSec, true);
+          ep.aiTries = this.ai?.enabled ? 1 : 0;
+          if (ai) {
+            ep.meta = buildEpisodeMeta(base, { ...opts, fallbackChapters: ai });
+            if (ep.meta.chapters.length >= 3) ep.chaptersSource = 'ai';
+          }
+        }
+        // 'final' only when the chapters came from the video's own text; AI chapters stay open so the main app's text can replace them later.
+        ep.textFinal = ep.chaptersSource === 'description';
+        await this.save(id, { meta: ep.meta, textFinal: ep.textFinal, chaptersSource: ep.chaptersSource ?? null, aiTries: ep.aiTries ?? 0 });
       }
       const meta = ep.meta!;
       if (this.cfg.PODCAST_DRY_RUN) {
@@ -286,19 +318,34 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
   async refreshText(ep: PodcastEpisodeDocument, dryRun = false) {
     const youtubeId = ep.youtubeId;
     const episodeId = ep.buzzsprout?.episodeId;
-    const report = { youtubeId, episodeId, changed: false, description: false, tags: false, chaptersBefore: ep.meta?.chapters?.length ?? 0, chaptersAfter: 0, final: false, note: '' };
+    const report = { youtubeId, episodeId, changed: false, description: false, tags: false, chaptersBefore: ep.meta?.chapters?.length ?? 0, chaptersAfter: 0, final: false, source: '', preview: [] as string[], note: '' };
     if (ep.status !== 'uploaded' || !episodeId || !ep.meta || !ep.audio?.cuts) return { ...report, note: 'not a live episode with stored cuts' };
     const video = await this.videos.findOne({ youtubeId, deletedAt: null }).lean();
     if (!video) return { ...report, note: 'video no longer in the catalog' };
     const audio = ep.audio;
-    const next = buildEpisodeMeta(
-      { youtubeId, title: video.title, description: video.description, tags: video.tags },
-      { mapTime: (t) => mapTime(t, audio.cuts), durationSec: audio.durationSec, maxTags: this.cfg.PODCAST_MAX_TAGS, youtubeLink: this.cfg.PODCAST_YT_LINK },
-    );
+    const base = { youtubeId, title: video.title, description: video.description, tags: video.tags };
+    const opts = { mapTime: (t: number) => mapTime(t, audio.cuts), durationSec: audio.durationSec, maxTags: this.cfg.PODCAST_MAX_TAGS, youtubeLink: this.cfg.PODCAST_YT_LINK };
+    let next = buildEpisodeMeta(base, opts);
+    let source: 'description' | 'ai' | undefined = next.chapters.length >= 3 ? 'description' : undefined;
+    let aiTries = ep.aiTries ?? 0;
+    // Still no chapters from the main app: make them from the YouTube captions (at most 3 tries per episode, so a bad video never loops on the model).
+    if (!source && ep.chaptersSource !== 'ai' && aiTries < 3 && this.ai?.enabled) {
+      const ai = await this.aiChapters(youtubeId, video.title, audio.originalSec, !dryRun);
+      aiTries++;
+      if (ai) {
+        const withAi = buildEpisodeMeta(base, { ...opts, fallbackChapters: ai });
+        if (withAi.chapters.length >= 3) {
+          next = withAi;
+          source = 'ai';
+        }
+      }
+    }
     report.chaptersAfter = next.chapters.length;
-    report.final = next.chapters.length >= 3;
-    // Never swap a text that has chapters for one that has fewer.
-    const better = next.chapters.length >= ep.meta.chapters.length;
+    report.final = source === 'description';
+    report.source = source ?? ep.chaptersSource ?? '';
+    if (source === 'ai') report.preview = next.chapters.map((c) => `${formatClock(c.startSec)} ${c.title}`);
+    // Never swap a text that has chapters for one that has fewer (the video's own chapters always win over AI ones).
+    const better = source === 'description' || next.chapters.length >= ep.meta.chapters.length;
     report.description = better && next.descriptionHtml !== ep.meta.descriptionHtml;
     report.tags = better && !!next.tags && next.tags !== ep.meta.tags;
     const chaptersChanged = better && next.chapters.length >= 2 && JSON.stringify(next.chapters) !== JSON.stringify(ep.meta.chapters);
@@ -307,7 +354,7 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
 
     const now = new Date();
     if (!report.changed) {
-      await this.save(ep._id as Types.ObjectId, { textCheckedAt: now, textFinal: report.final || ep.textFinal === true });
+      await this.save(ep._id as Types.ObjectId, { textCheckedAt: now, textFinal: report.final || ep.textFinal === true, aiTries });
       return report;
     }
     const fields: { description?: string; tags?: string } = {};
@@ -326,7 +373,7 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
     const bz = { ...(ep.buzzsprout ?? {}), chaptersDone: chaptersChanged ? chaptersOk : ep.buzzsprout?.chaptersDone };
     // Keep the old chapters in the record when they were not stored on Buzzsprout, so the next round tries again.
     const meta = chaptersOk ? next : { ...next, chapters: ep.meta.chapters };
-    await this.save(ep._id as Types.ObjectId, { meta, buzzsprout: bz, textCheckedAt: now, textRefreshedAt: now, textFinal: chaptersOk && report.final });
+    await this.save(ep._id as Types.ObjectId, { meta, buzzsprout: bz, textCheckedAt: now, textRefreshedAt: now, textFinal: chaptersOk && report.final, chaptersSource: chaptersOk ? (source ?? ep.chaptersSource ?? null) : (ep.chaptersSource ?? null), aiTries });
     this.logger.log(`Episode ${youtubeId}: live text upgraded (description ${report.description ? 'yes' : 'no'}, tags ${report.tags ? 'yes' : 'no'}, chapters ${ep.meta.chapters.length} -> ${chaptersOk ? next.chapters.length : ep.meta.chapters.length})`);
     return report;
   }

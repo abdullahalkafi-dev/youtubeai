@@ -130,7 +130,7 @@ export class AudioService {
   }
 
   /** The reel service's stored YouTube session (read only; the reel service keeps it fresh). */
-  private async cookies(): Promise<string | null> {
+  async cookies(): Promise<string | null> {
     const doc = await this.reelSettings.findOne({ key: 'youtube-session' }).lean();
     const enc = (doc?.value as { cookiesEnc?: string } | undefined)?.cookiesEnc;
     if (!enc) return null;

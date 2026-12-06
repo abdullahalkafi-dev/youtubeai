@@ -76,6 +76,28 @@ describe('buildEpisodeMeta', () => {
   });
 });
 
+describe('buildEpisodeMeta with fallback chapters', () => {
+  const opts = { mapTime: (t: number) => (t >= 100 ? t - 10 : t), durationSec: 590, maxTags: 10, youtubeLink: false };
+
+  it('uses them only when the description has no chapter block: mapped through the cuts and written into the text before the hashtags', () => {
+    const m = buildEpisodeMeta({ youtubeId: 'vid12345678', title: 'T', description: 'Summary.\n\n#a #b', tags: [] }, { ...opts, fallbackChapters: [{ sec: 0, title: 'Intro' }, { sec: 120, title: 'Middle' }, { sec: 300, title: 'End' }] });
+    expect(m.chapters).toEqual([{ startSec: 0, title: 'Intro' }, { startSec: 110, title: 'Middle' }, { startSec: 290, title: 'End' }]);
+    expect(m.descriptionHtml).toBe('<p>Summary.<br><br>⏱️ CHAPTERS:<br>0:00 - Intro<br>1:50 - Middle<br>4:50 - End<br><br>#a #b</p>');
+  });
+
+  it('never overrides chapters that the description already has', () => {
+    const desc = 'Summary.\n\n⏱️ CHAPTERS:\n0:00 - Own one\n2:00 - Own two\n5:00 - Own three';
+    const m = buildEpisodeMeta({ youtubeId: 'vid12345678', title: 'T', description: desc, tags: [] }, { ...opts, fallbackChapters: [{ sec: 0, title: 'AI' }, { sec: 60, title: 'AI 2' }, { sec: 200, title: 'AI 3' }] });
+    expect(m.chapters.map((c) => c.title)).toEqual(['Own one', 'Own two', 'Own three']);
+  });
+
+  it('drops a fallback list that ends up with fewer than 3 usable chapters', () => {
+    const m = buildEpisodeMeta({ youtubeId: 'vid12345678', title: 'T', description: 'x', tags: [] }, { ...opts, fallbackChapters: [{ sec: 0, title: 'A' }, { sec: 595, title: 'beyond the end' }] });
+    expect(m.chapters).toEqual([]);
+    expect(m.descriptionHtml).toBe('<p>x</p>');
+  });
+});
+
 describe('textToHtml', () => {
   it('escapes markup and keeps trailing punctuation outside the link', () => {
     expect(textToHtml('a <b> & see https://x.com/a.')).toBe('<p>a &lt;b&gt; &amp; see <a href="https://x.com/a">https://x.com/a</a>.</p>');

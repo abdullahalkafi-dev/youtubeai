@@ -47,6 +47,9 @@ export class PodcastEpisode {
   };
   /** true once the episode text has real chapters; until then the scheduler re-reads the video's text now and then and upgrades the live episode. */
   @Prop() textFinal?: boolean;
+  /** Where the chapters come from: the video's own description (the main app) or the AI fallback (YouTube captions + fast model). */
+  @Prop() chaptersSource?: 'description' | 'ai';
+  @Prop() aiTries?: number;
   @Prop() textCheckedAt?: Date;
   @Prop() textRefreshedAt?: Date;
   @Prop() startedAt?: Date;

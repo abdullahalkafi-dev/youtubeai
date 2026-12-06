@@ -137,6 +137,17 @@ export interface BuildOptions {
   durationSec: number;
   maxTags: number;
   youtubeLink: boolean;
+  /** Chapters (original video timeline) used ONLY when the description has no chapter block of its own; they are also written into the text. */
+  fallbackChapters?: Array<{ sec: number; title: string }>;
+}
+
+/** Put a "⏱️ CHAPTERS:" block into a description: before a closing hashtag-only paragraph if there is one, otherwise at the end. */
+function withChapterBlock(text: string, chapters: Chapter[]): string {
+  const block = `⏱️ CHAPTERS:\n${chapters.map((c) => `${formatClock(c.startSec)} - ${c.title}`).join('\n')}`;
+  const paras = text.trim().split(/\n{2,}/);
+  const last = paras[paras.length - 1] ?? '';
+  if (paras.length > 1 && last.split(/\s+/).every((w) => w.startsWith('#'))) return [...paras.slice(0, -1), block, last].join('\n\n');
+  return `${text.trim()}\n\n${block}`;
 }
 
 export function buildEpisodeMeta(video: YtVideo, opts: BuildOptions): EpisodeMeta {
@@ -156,6 +167,16 @@ export function buildEpisodeMeta(video: YtVideo, opts: BuildOptions): EpisodeMet
   for (const c of block) rewritten[c.index] = `${c.prefix}${formatClock(opts.mapTime(c.sec))}${c.sep}${c.title}`;
 
   let text = rewritten.join('\n').trim();
+  if (!block.length && opts.fallbackChapters?.length) {
+    for (const c of opts.fallbackChapters) {
+      const startSec = Math.round(opts.mapTime(c.sec));
+      const last = chapters[chapters.length - 1];
+      if (startSec >= opts.durationSec - 1 || (last && startSec <= last.startSec)) continue;
+      chapters.push({ startSec, title: c.title });
+    }
+    if (chapters.length >= 3) text = withChapterBlock(text, chapters);
+    else chapters.length = 0;
+  }
   if (opts.youtubeLink) text = `▶️ Watch the video version on YouTube: https://youtu.be/${video.youtubeId}\n\n${text}`;
   const title = (video.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 250);
   return { title, descriptionHtml: textToHtml(text), tags: buildTags(video.tags, opts.maxTags), chapters };

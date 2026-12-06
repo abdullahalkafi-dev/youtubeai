@@ -145,12 +145,13 @@ describe('EpisodeService.process', () => {
 
 describe('EpisodeService.refreshText (upgrade the live text once the video has its chapters)', () => {
   const GOOD = `Full **summary**.\n\n⏱️ CHAPTERS:\n0:00 - Intro\n2:00 - Middle\n5:00 - End\n\n- a point\n\n#tag`;
-  function live(over: { video?: any; epMeta?: any; bs?: any; refresh?: 'on' | 'off' } = {}) {
+  function live(over: { video?: any; epMeta?: any; bs?: any; refresh?: 'on' | 'off'; ai?: any; tr?: any; epOver?: any } = {}) {
     const ep: any = {
       _id: 'id1', youtubeId: 'vid12345678', status: 'uploaded', textFinal: false,
-      audio: { durationSec: 590, cuts: [{ start: 100, end: 110 }] },
+      audio: { durationSec: 590, originalSec: 600, cuts: [{ start: 100, end: 110 }] },
       meta: over.epMeta ?? { title: 'T', descriptionHtml: '<p>short</p>', tags: '', chapters: [] },
       buzzsprout: { episodeId: 777, chaptersDone: false, published: true },
+      ...(over.epOver ?? {}),
     };
     const saved: any[] = [];
     const calls: any[] = [];
@@ -158,8 +159,71 @@ describe('EpisodeService.refreshText (upgrade the live text once the video has i
     const videos: any = { findOne: () => ({ lean: async () => over.video ?? { youtubeId: 'vid12345678', title: 'T', description: GOOD, tags: ['one', 'two'] } }) };
     const bs: any = { updateText: async (id: number, f: any) => void calls.push(['text', id, f]), putChapters: async (id: number, c: any) => void calls.push(['chapters', id, c]), ...(over.bs ?? {}) };
     const cfg: any = { PODCAST_MAX_TAGS: 10, PODCAST_YT_LINK: true, PODCAST_REFRESH: over.refresh ?? 'on', PODCAST_REFRESH_DAYS: 14 };
-    return { svc: new EpisodeService(cfg, bs, episodes, {} as any, videos, {} as any), ep, saved, calls };
+    return { svc: new EpisodeService(cfg, bs, episodes, {} as any, videos, {} as any, over.tr, over.ai), ep, saved, calls };
   }
+
+  /** A fake model + transcript: counts how often they are asked. */
+  function fakeAi(chapters: Array<{ sec: number; title: string }> | null) {
+    const asked = { transcript: 0, model: 0, store: [] as boolean[] };
+    return {
+      asked,
+      ai: { enabled: true, chapters: async () => (asked.model++, chapters) },
+      tr: { youtubeTranscript: async (_id: string, o: { store: boolean }) => (asked.transcript++, asked.store.push(o.store), Array.from({ length: 30 }, (_, i) => ({ text: 'w', startSeconds: i * 20, timestamp: '0:00' }))) },
+    };
+  }
+  const AI_LIST = [{ sec: 0, title: 'Intro' }, { sec: 120, title: 'Middle' }, { sec: 300, title: 'End' }];
+  const NO_CHAPTERS_VIDEO = { youtubeId: 'vid12345678', title: 'T', description: 'Full summary only.\n\n#tag', tags: ['one'] };
+
+  it('a video with no chapters gets them from its YouTube captions: mapped through the cuts, written into the text, not final (the main app text may still replace them)', async () => {
+    const f = fakeAi(AI_LIST);
+    const { svc, ep, saved, calls } = live({ ...f, video: NO_CHAPTERS_VIDEO });
+    const r = await svc.refreshText(ep);
+    expect(r).toMatchObject({ changed: true, source: 'ai', chaptersAfter: 3, final: false });
+    expect(calls.find((c) => c[0] === 'chapters')![2].map((c: any) => c.startSec)).toEqual([0, 110, 290]);
+    expect(calls.find((c) => c[0] === 'text')![2].description).toContain('⏱️ CHAPTERS:<br>0:00 - Intro<br>1:50 - Middle');
+    expect(saved[0]).toMatchObject({ chaptersSource: 'ai', textFinal: false, aiTries: 1 });
+    expect(f.asked.store).toEqual([true]);
+  });
+
+  it('dry run asks the model for a preview but saves nothing and does not store the transcript', async () => {
+    const f = fakeAi(AI_LIST);
+    const { svc, ep, saved, calls } = live({ ...f, video: NO_CHAPTERS_VIDEO });
+    const r = await svc.refreshText(ep, true);
+    expect(r.preview).toEqual(['0:00 Intro', '1:50 Middle', '4:50 End']);
+    expect(calls).toEqual([]);
+    expect(saved).toEqual([]);
+    expect(f.asked.store).toEqual([false]);
+  });
+
+  it('does not ask the model again once the episode has AI chapters, or after 3 tries; a failed try is counted', async () => {
+    const again = fakeAi(AI_LIST);
+    const a = live({ ...again, video: NO_CHAPTERS_VIDEO, epOver: { chaptersSource: 'ai', aiTries: 1 } });
+    await a.svc.refreshText(a.ep);
+    expect(again.asked.model).toBe(0);
+
+    const capped = fakeAi(AI_LIST);
+    const b = live({ ...capped, video: NO_CHAPTERS_VIDEO, epOver: { aiTries: 3 } });
+    await b.svc.refreshText(b.ep);
+    expect(capped.asked.model).toBe(0);
+
+    const failing = fakeAi(null);
+    const c = live({ ...failing, video: NO_CHAPTERS_VIDEO, epOver: { aiTries: 1 } });
+    await c.svc.refreshText(c.ep);
+    expect(failing.asked.model).toBe(1);
+    expect(c.calls.find((x) => x[0] === 'chapters')).toBeUndefined();
+    expect(c.saved[c.saved.length - 1]).toMatchObject({ aiTries: 2, textFinal: false });
+  });
+
+  it("the video's own chapters replace AI chapters as soon as the main app writes them, and the episode becomes final", async () => {
+    const f = fakeAi(AI_LIST);
+    const aiMeta = { title: 'T', descriptionHtml: '<p>old</p>', tags: 'one', chapters: [{ startSec: 0, title: 'AI a' }, { startSec: 100, title: 'AI b' }, { startSec: 200, title: 'AI c' }] };
+    const { svc, ep, calls, saved } = live({ ...f, epMeta: aiMeta, epOver: { chaptersSource: 'ai', aiTries: 1 } });
+    const r = await svc.refreshText(ep);
+    expect(r).toMatchObject({ changed: true, source: 'description', final: true });
+    expect(calls.find((c) => c[0] === 'chapters')![2].map((c: any) => c.title)).toEqual(['Intro', 'Middle', 'End']);
+    expect(saved[0]).toMatchObject({ chaptersSource: 'description', textFinal: true });
+    expect(f.asked.model).toBe(0);
+  });
 
   it('replaces a text without chapters by the full one: description, tags, chapters mapped through the cuts; ends final', async () => {
     const { svc, ep, saved, calls } = live();
