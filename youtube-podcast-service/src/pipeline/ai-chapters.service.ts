@@ -4,7 +4,8 @@ import { compactTranscript, parseChapters, RawChapter, TranscriptSegment } from 
 
 const SYSTEM = `You write chapter lists for a long spoken video (a podcast-style show by a former federal inmate, Unique, about prison, law and street life, hosted as "Unique Mecca Audio NYC").
 You get the video title and its auto-generated caption transcript, one line per 30 seconds, each line starting with its real time in square brackets.
-The captions have no punctuation and can contain mishearings: names and places are often misspelled, so prefer the spelling used in the title.
+The captions have no punctuation and can contain mishearings: names and places are often misspelled ("Yellow Beezy" for "Yella Beezy", "Dirk" for "Durk").
+You also get REFERENCE text written by the channel (title, tags, description): always use the spelling of names found there, and correct a caption spelling that is clearly the same name.
 
 Return ONLY a JSON object: {"chapters":[{"start":"m:ss","title":"..."}]}
 Rules:
@@ -27,9 +28,9 @@ export class AiChaptersService {
   }
 
   /** Chapters in the ORIGINAL video's timeline (the caller maps them through the silence cuts), or null when nothing usable came back. */
-  async chapters(title: string, segments: TranscriptSegment[], durationSec: number): Promise<RawChapter[] | null> {
+  async chapters(title: string, segments: TranscriptSegment[], durationSec: number, reference = ''): Promise<RawChapter[] | null> {
     if (!this.enabled || segments.length < 20) return null;
-    const user = `VIDEO TITLE: ${title}\nVIDEO LENGTH: ${Math.round(durationSec / 60)} minutes\n\nTRANSCRIPT:\n${compactTranscript(segments)}`;
+    const user = `VIDEO TITLE: ${title}\nVIDEO LENGTH: ${Math.round(durationSec / 60)} minutes\n\nREFERENCE (correct spellings):\n${reference.slice(0, 2500) || '(none)'}\n\nTRANSCRIPT:\n${compactTranscript(segments)}`;
     const body = {
       model: this.cfg.OPENAI_FAST_MODEL,
       messages: [

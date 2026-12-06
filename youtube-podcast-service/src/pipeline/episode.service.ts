@@ -43,12 +43,12 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
    * The chapter fallback for a video whose description has none: YouTube's captions (read from the main app's transcript field, or fetched free
    * and saved there for the other services) -> the fast model. Chapters come back in the original video's timeline. Never throws.
    */
-  private async aiChapters(youtubeId: string, title: string, originalSec: number, store: boolean): Promise<Array<{ sec: number; title: string }> | null> {
+  private async aiChapters(youtubeId: string, title: string, originalSec: number, store: boolean, reference = ''): Promise<Array<{ sec: number; title: string }> | null> {
     if (!this.ai?.enabled || !this.transcripts) return null;
     try {
       const segments = await this.transcripts.youtubeTranscript(youtubeId, { store });
       if (!segments) return null;
-      const chapters = await this.ai.chapters(title, segments, originalSec);
+      const chapters = await this.ai.chapters(title, segments, originalSec, reference);
       if (chapters) this.logger.log(`Episode ${youtubeId}: ${chapters.length} chapters written from the YouTube captions`);
       return chapters;
     } catch (err) {
@@ -203,7 +203,7 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
         ep.chaptersSource = ep.meta.chapters.length >= 3 ? 'description' : undefined;
         if (!ep.chaptersSource && !this.cfg.PODCAST_DRY_RUN) {
           // The main app has not written chapters yet (its SEO runs once a day): do not wait, make them from the YouTube captions.
-          const ai = await this.aiChapters(youtubeId, video.title, audio.originalSec, true);
+          const ai = await this.aiChapters(youtubeId, video.title, audio.originalSec, true, spellingReference(video));
           ep.aiTries = this.ai?.enabled ? 1 : 0;
           if (ai) {
             ep.meta = buildEpisodeMeta(base, { ...opts, fallbackChapters: ai });
@@ -330,7 +330,7 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
     let aiTries = ep.aiTries ?? 0;
     // Still no chapters from the main app: make them from the YouTube captions (at most 3 tries per episode, so a bad video never loops on the model).
     if (!source && ep.chaptersSource !== 'ai' && aiTries < 3 && this.ai?.enabled) {
-      const ai = await this.aiChapters(youtubeId, video.title, audio.originalSec, !dryRun);
+      const ai = await this.aiChapters(youtubeId, video.title, audio.originalSec, !dryRun, spellingReference(video));
       aiTries++;
       if (ai) {
         const withAi = buildEpisodeMeta(base, { ...opts, fallbackChapters: ai });
@@ -465,6 +465,11 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
     if (this.cfg.PODCAST_AUTO !== 'on') return null;
     return (await this.autoSince()).toISOString();
   }
+}
+
+/** Title, tags and the start of the description: the channel's own spelling of names, handed to the model next to the (misheard) captions. */
+export function spellingReference(video: { title?: string; description?: string | null; tags?: string[] | null }): string {
+  return [`Title: ${video.title ?? ''}`, `Tags: ${(video.tags ?? []).join(', ')}`, `Description: ${(video.description ?? '').slice(0, 1500)}`].join('\n');
 }
 
 /** The public page of an episode is its audio URL without ".mp3". */
