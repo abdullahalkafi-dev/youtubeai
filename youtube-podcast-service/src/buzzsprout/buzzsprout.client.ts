@@ -165,6 +165,11 @@ export class BuzzsproutClient {
     await this.call('PUT', this.ep(`/episodes/${episodeId}/chapters`), { chapters: chapters.map((c) => ({ title: c.title.slice(0, 200), start_time: clock(c.startSec) })) });
   }
 
+  /** Change the text of an episode (also a published one). Only the given fields are sent; the audio and the publish date are untouched. */
+  updateText(episodeId: number, fields: { description?: string; tags?: string }): Promise<BuzzsproutEpisode> {
+    return this.call('PATCH', this.ep(`/episodes/${episodeId}`), fields);
+  }
+
   publish(episodeId: number, publishedAt: Date): Promise<BuzzsproutEpisode> {
     return this.call('PATCH', this.ep(`/episodes/${episodeId}`), { private: false, published_at: publishedAt.toISOString() });
   }

@@ -45,6 +45,10 @@ export class PodcastEpisode {
     audioUrl?: string;
     pageUrl?: string;
   };
+  /** true once the episode text has real chapters; until then the scheduler re-reads the video's text now and then and upgrades the live episode. */
+  @Prop() textFinal?: boolean;
+  @Prop() textCheckedAt?: Date;
+  @Prop() textRefreshedAt?: Date;
   @Prop() startedAt?: Date;
   @Prop() finishedAt?: Date;
 }

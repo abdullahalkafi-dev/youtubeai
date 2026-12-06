@@ -63,6 +63,7 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
       }
       const ep = await this.claim();
       if (ep) await this.process(ep);
+      else if (this.cfg.PODCAST_REFRESH === 'on') await this.refreshDue().catch((e) => this.logger.error(`text refresh failed: ${e.message}`));
     } catch (err) {
       this.logger.error(`tick failed: ${(err as Error).message}`);
     } finally {
@@ -178,7 +179,8 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
           { youtubeId, title: video.title, description: video.description, tags: video.tags },
           { mapTime: (t) => mapTime(t, audio.cuts), durationSec: audio.durationSec, maxTags: this.cfg.PODCAST_MAX_TAGS, youtubeLink: this.cfg.PODCAST_YT_LINK },
         );
-        await this.save(id, { meta: ep.meta });
+        ep.textFinal = ep.meta.chapters.length >= 3;
+        await this.save(id, { meta: ep.meta, textFinal: ep.textFinal });
       }
       const meta = ep.meta!;
       if (this.cfg.PODCAST_DRY_RUN) {
@@ -272,6 +274,86 @@ export class EpisodeService implements OnModuleInit, OnModuleDestroy {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  // ---------- text upgrade of live episodes ----------
+
+  /**
+   * An episode goes live as soon as its audio is ready, which can be before the main app has finished the video's SEO text (chapters, full
+   * description, tags). Later, when the video's text is better, the live episode is upgraded: description, tags and chapters, never the audio.
+   * dryRun only reports what would change.
+   */
+  async refreshText(ep: PodcastEpisodeDocument, dryRun = false) {
+    const youtubeId = ep.youtubeId;
+    const episodeId = ep.buzzsprout?.episodeId;
+    const report = { youtubeId, episodeId, changed: false, description: false, tags: false, chaptersBefore: ep.meta?.chapters?.length ?? 0, chaptersAfter: 0, final: false, note: '' };
+    if (ep.status !== 'uploaded' || !episodeId || !ep.meta || !ep.audio?.cuts) return { ...report, note: 'not a live episode with stored cuts' };
+    const video = await this.videos.findOne({ youtubeId, deletedAt: null }).lean();
+    if (!video) return { ...report, note: 'video no longer in the catalog' };
+    const audio = ep.audio;
+    const next = buildEpisodeMeta(
+      { youtubeId, title: video.title, description: video.description, tags: video.tags },
+      { mapTime: (t) => mapTime(t, audio.cuts), durationSec: audio.durationSec, maxTags: this.cfg.PODCAST_MAX_TAGS, youtubeLink: this.cfg.PODCAST_YT_LINK },
+    );
+    report.chaptersAfter = next.chapters.length;
+    report.final = next.chapters.length >= 3;
+    // Never swap a text that has chapters for one that has fewer.
+    const better = next.chapters.length >= ep.meta.chapters.length;
+    report.description = better && next.descriptionHtml !== ep.meta.descriptionHtml;
+    report.tags = better && !!next.tags && next.tags !== ep.meta.tags;
+    const chaptersChanged = better && next.chapters.length >= 2 && JSON.stringify(next.chapters) !== JSON.stringify(ep.meta.chapters);
+    report.changed = report.description || report.tags || chaptersChanged;
+    if (dryRun) return report;
+
+    const now = new Date();
+    if (!report.changed) {
+      await this.save(ep._id as Types.ObjectId, { textCheckedAt: now, textFinal: report.final || ep.textFinal === true });
+      return report;
+    }
+    const fields: { description?: string; tags?: string } = {};
+    if (report.description) fields.description = next.descriptionHtml;
+    if (report.tags) fields.tags = next.tags;
+    if (fields.description || fields.tags) await this.bs.updateText(episodeId, fields);
+    let chaptersOk = !chaptersChanged;
+    if (chaptersChanged) {
+      try {
+        await this.bs.putChapters(episodeId, next.chapters);
+        chaptersOk = true;
+      } catch (err) {
+        this.logger.warn(`Episode ${youtubeId}: chapters not updated (${(err as Error).message.slice(0, 200)}); will try again`);
+      }
+    }
+    const bz = { ...(ep.buzzsprout ?? {}), chaptersDone: chaptersChanged ? chaptersOk : ep.buzzsprout?.chaptersDone };
+    // Keep the old chapters in the record when they were not stored on Buzzsprout, so the next round tries again.
+    const meta = chaptersOk ? next : { ...next, chapters: ep.meta.chapters };
+    await this.save(ep._id as Types.ObjectId, { meta, buzzsprout: bz, textCheckedAt: now, textRefreshedAt: now, textFinal: chaptersOk && report.final });
+    this.logger.log(`Episode ${youtubeId}: live text upgraded (description ${report.description ? 'yes' : 'no'}, tags ${report.tags ? 'yes' : 'no'}, chapters ${ep.meta.chapters.length} -> ${chaptersOk ? next.chapters.length : ep.meta.chapters.length})`);
+    return report;
+  }
+
+  /** Up to two live episodes whose text is not final, oldest check first; each one at most once an hour. */
+  async refreshDue(limit = 2): Promise<number> {
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    const since = new Date(Date.now() - this.cfg.PODCAST_REFRESH_DAYS * 86_400_000);
+    const due = await this.episodes
+      .find({
+        status: 'uploaded',
+        textFinal: { $ne: true },
+        'buzzsprout.episodeId': { $exists: true },
+        videoPublishedAt: { $gte: since },
+        $or: [{ textCheckedAt: null }, { textCheckedAt: { $exists: false } }, { textCheckedAt: { $lte: hourAgo } }],
+      })
+      .sort({ textCheckedAt: 1 })
+      .limit(limit);
+    for (const ep of due) {
+      try {
+        await this.refreshText(ep);
+      } catch (err) {
+        await this.save(ep._id as Types.ObjectId, { textCheckedAt: new Date() });
+        this.logger.warn(`Episode ${ep.youtubeId}: text upgrade failed (${(err as Error).message.slice(0, 200)}); will try again in an hour`);
+      }
+    }
+    return due.length;
   }
 
   private async fail(ep: PodcastEpisodeDocument, err: unknown) {

@@ -143,6 +143,67 @@ describe('EpisodeService.process', () => {
   });
 });
 
+describe('EpisodeService.refreshText (upgrade the live text once the video has its chapters)', () => {
+  const GOOD = `Full **summary**.\n\n⏱️ CHAPTERS:\n0:00 - Intro\n2:00 - Middle\n5:00 - End\n\n- a point\n\n#tag`;
+  function live(over: { video?: any; epMeta?: any; bs?: any; refresh?: 'on' | 'off' } = {}) {
+    const ep: any = {
+      _id: 'id1', youtubeId: 'vid12345678', status: 'uploaded', textFinal: false,
+      audio: { durationSec: 590, cuts: [{ start: 100, end: 110 }] },
+      meta: over.epMeta ?? { title: 'T', descriptionHtml: '<p>short</p>', tags: '', chapters: [] },
+      buzzsprout: { episodeId: 777, chaptersDone: false, published: true },
+    };
+    const saved: any[] = [];
+    const calls: any[] = [];
+    const episodes: any = { updateOne: async (_q: any, u: any) => void saved.push(u.$set) };
+    const videos: any = { findOne: () => ({ lean: async () => over.video ?? { youtubeId: 'vid12345678', title: 'T', description: GOOD, tags: ['one', 'two'] } }) };
+    const bs: any = { updateText: async (id: number, f: any) => void calls.push(['text', id, f]), putChapters: async (id: number, c: any) => void calls.push(['chapters', id, c]), ...(over.bs ?? {}) };
+    const cfg: any = { PODCAST_MAX_TAGS: 10, PODCAST_YT_LINK: true, PODCAST_REFRESH: over.refresh ?? 'on', PODCAST_REFRESH_DAYS: 14 };
+    return { svc: new EpisodeService(cfg, bs, episodes, {} as any, videos, {} as any), ep, saved, calls };
+  }
+
+  it('replaces a text without chapters by the full one: description, tags, chapters mapped through the cuts; ends final', async () => {
+    const { svc, ep, saved, calls } = live();
+    const r = await svc.refreshText(ep);
+    expect(r).toMatchObject({ changed: true, description: true, tags: true, chaptersBefore: 0, chaptersAfter: 3, final: true });
+    expect(calls[0]).toEqual(['text', 777, expect.objectContaining({ tags: 'one, two', description: expect.stringContaining('<strong>summary</strong>') })]);
+    expect(calls[1][2].map((c: any) => c.startSec)).toEqual([0, 110, 290]);
+    expect(saved[0]).toMatchObject({ textFinal: true });
+    expect(saved[0].buzzsprout.chaptersDone).toBe(true);
+  });
+
+  it('dry run reports but sends and saves nothing', async () => {
+    const { svc, ep, saved, calls } = live();
+    const r = await svc.refreshText(ep, true);
+    expect(r.changed).toBe(true);
+    expect(calls).toEqual([]);
+    expect(saved).toEqual([]);
+  });
+
+  it('never swaps a text that has chapters for one that has fewer', async () => {
+    const withCh = { title: 'T', descriptionHtml: '<p>good</p>', tags: 'x', chapters: [{ startSec: 0, title: 'a' }, { startSec: 50, title: 'b' }, { startSec: 90, title: 'c' }] };
+    const { svc, ep, calls } = live({ epMeta: withCh, video: { youtubeId: 'vid12345678', title: 'T', description: 'plain text only', tags: [] } });
+    const r = await svc.refreshText(ep);
+    expect(r.changed).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('a video that still has no chapters changes nothing and is checked again later (not final)', async () => {
+    const { svc, ep, saved, calls } = live({ epMeta: { title: 'T', descriptionHtml: '<p>▶️ Watch the video version on YouTube: <a href="https://youtu.be/vid12345678">https://youtu.be/vid12345678</a><br><br>plain</p>', tags: 'one, two', chapters: [] }, video: { youtubeId: 'vid12345678', title: 'T', description: 'plain', tags: ['one', 'two'] } });
+    const r = await svc.refreshText(ep);
+    expect(r.changed).toBe(false);
+    expect(calls).toEqual([]);
+    expect(saved[0]).toMatchObject({ textFinal: false });
+  });
+
+  it('if Buzzsprout refuses the chapters the old ones stay in the record and the episode is not final, so it is tried again', async () => {
+    const { svc, ep, saved } = live({ bs: { putChapters: async () => { throw new Error('boom'); } } });
+    await svc.refreshText(ep);
+    expect(saved[0].textFinal).toBe(false);
+    expect(saved[0].meta.chapters).toEqual([]);
+    expect(saved[0].buzzsprout.chaptersDone).toBe(false);
+  });
+});
+
 describe('EpisodeService.discover', () => {
   function make(found: any[]) {
     let filter: any = null;

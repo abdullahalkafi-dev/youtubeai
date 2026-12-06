@@ -80,4 +80,30 @@ describe('textToHtml', () => {
   it('escapes markup and keeps trailing punctuation outside the link', () => {
     expect(textToHtml('a <b> & see https://x.com/a.')).toBe('<p>a &lt;b&gt; &amp; see <a href="https://x.com/a">https://x.com/a</a>.</p>');
   });
+
+  it('turns the markdown the main app writes (real episode 20210810) into real tags, never literal stars', () => {
+    const html = textToHtml(
+      [
+        'It does **not** mean he walked free. ([hotnewhiphop.com](https://www.hotnewhiphop.com/a-b?x=1&y=2))',
+        '',
+        '**What this episode covers:**',
+        '- 🔥 **Street Reality & Survival Lessons:** Why it matters.',
+        '- 🎙️ **Legal Strategy:** Separating an arrest from a conviction.',
+        '',
+        'Author of *A Roaring Harlem*.',
+        '**SOCIAL LINKS:** https://youtube.com/@x',
+      ].join('\n'),
+    );
+    expect(html).not.toContain('*');
+    expect(html).toContain('<strong>not</strong>');
+    expect(html).toContain('(<a href="https://www.hotnewhiphop.com/a-b?x=1&amp;y=2">hotnewhiphop.com</a>)');
+    expect(html).not.toContain('](');
+    expect(html).toContain('<br><br><strong>What this episode covers:</strong></p><ul>');
+    expect(html).toContain('<li>🔥 <strong>Street Reality &amp; Survival Lessons:</strong> Why it matters.</li><li>🎙️');
+    expect(html).toContain('</ul><p>Author of <em>A Roaring Harlem</em>.<br><strong>SOCIAL LINKS:</strong> <a href="https://youtube.com/@x">https://youtube.com/@x</a></p>');
+  });
+
+  it('leaves plain text, a lone star, a chapter list and "•" bullets alone', () => {
+    expect(textToHtml('5 * 3 = 15\n0:00 - Intro\n• one')).toBe('<p>5 * 3 = 15<br>0:00 - Intro<br>• one</p>');
+  });
 });
