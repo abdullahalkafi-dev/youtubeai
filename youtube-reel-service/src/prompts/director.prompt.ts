@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CLIP_ROLES, REEL_SHAPES } from '../db/schemas/reel.schema';
 import { renderChannelProfile } from './channel-profile';
-import { maxClipsFor } from '../pipeline/reel-length';
+import { aimRange, maxClipsFor } from '../pipeline/reel-length';
 
 export const DIRECTOR_VERSION = 'director-v3';
 
@@ -143,7 +143,7 @@ export function buildDirectorUser(input: {
     `Brief: "${input.brief}"`,
     `Return up to ${input.requestCount} candidate reels (the best ${input.targetReels} will be kept after review).`,
     input.finalMaxSec
-      ? `Footage per reel: ${input.minSec}-${input.maxSec} s — the clips added up. The story decides where inside this range a reel lands: a complete story of ${Math.round(input.minSec * 1.2)} s of footage is as good as one of ${Math.round(input.maxSec * 0.9)} s, and nothing is stretched, repeated or stitched together to reach a longer length. The FINISHED reel is ${input.finalMinSec}-${input.finalMaxSec} s after pauses are cut and the voice sped up; ${input.finalMaxSec} s is a hard limit.`
+      ? `Footage per reel: ${input.minSec}-${input.maxSec} s — the clips added up. The FINISHED reel is ${input.finalMinSec}-${input.finalMaxSec} s after pauses are cut and the voice sped up; ${input.finalMaxSec} s is a hard limit. AIM for a finished reel of ${aimRange(input.finalMinSec ?? input.minSec, input.finalMaxSec).min}-${aimRange(input.finalMinSec ?? input.minSec, input.finalMaxSec).max} s (the channel's best reels); go longer only when the story truly needs it, and never stretch, repeat or stitch passages together to reach a longer length.`
       : `Duration per reel: ${input.minSec}-${input.maxSec} s (sweet spot ≈ ${sweet} s).`,
     `Cross-video reels allowed: ${input.allowCrossVideo ? 'yes (only when clearly stronger)' : 'no'}.`,
     '',
@@ -174,11 +174,13 @@ export function longDirector(finalMinSec: number, finalMaxSec: number): string {
   const clips = maxClipsFor(finalMaxSec);
   const setup = Math.max(15, Math.round((finalMaxSec * 0.2) / 5) * 5);
   const beat = finalMaxSec > 120 ? 20 : 15;
+  const aim = aimRange(finalMinSec, finalMaxSec);
   return `
 
-LONG FORMAT (these reels finish at ${finalMinSec}-${finalMaxSec} seconds${minutes ? ' and the STORY DECIDES the length (client, 2026-12-06): a complete story of a minute and a half is as good as one of two and a half minutes' : ''}; the client's stories were being cut off at 30-40 s and felt rushed):
+LONG FORMAT (these reels finish at ${finalMinSec}-${finalMaxSec} seconds${minutes ? ' and the STORY DECIDES the length (client, 2026-12-06): a complete story of a minute and a half is as good as one of two and a half minutes' : ''}):
+- AIM for ${aim.min}-${aim.max} seconds finished: the channel's most-viewed reels are tight, complete stories of that size. Go past ${aim.max} seconds only when the story truly needs the extra time to land.
 - Choose the length the story needs. NEVER join separate passages, add a tangent or repeat a point just to make the reel longer: a shorter reel that is one clean, complete story beats a longer one that was stitched together.
-- Build ONE COMPLETE STORY: setup -> build -> payoff -> close. ${minutes ? 'At this length a reel is a short documentary of ONE incident: the viewer stays because the story keeps unfolding.' : ''} Do not stop where a 35-second reel would stop; let the incident play out to the line that lands (the verdict, the consequence, the lesson he draws from it).
+- Build ONE COMPLETE STORY: setup -> build -> payoff -> close. ${minutes ? 'At this length a reel is a short documentary of ONE incident: the viewer stays because the story keeps unfolding.' : ''} Never cut the story off before it lands: let the incident play out to the line that lands (the verdict, the consequence, the lesson he draws from it), then stop.
 - You may join the passages on either side of a mined moment (the material shows the transcript around each moment) when the story continues there. A long reel may hold 2-${clips} clips, but only when each cut removes a tangent, a repeat or a stretch of chat with the audience.
 - The first line still decides the reel, exactly as in rule 1. A longer reel makes the opening MORE important, not less: no slow warm-up.
 - Something new must happen about every ${beat} seconds: a new detail, a turn, higher stakes, a consequence. Never repeat a point, never stall on the same beat, never read out comments or thank viewers.

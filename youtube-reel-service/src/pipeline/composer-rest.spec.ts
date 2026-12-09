@@ -4,6 +4,8 @@ import { Types } from 'mongoose';
 import { ComposerService } from './composer.service';
 import { longCritic } from '../prompts/critic.prompt';
 import { buildDirectorUser, longDirector } from '../prompts/director.prompt';
+import { miningSystem } from '../prompts/mining.prompt';
+import { aimRange } from './reel-length';
 
 /** A ComposerService with only what restedMoments uses: the config and the campaigns collection. */
 function composerWith(days: number, rows: Array<{ shownMomentIds?: string[] }>) {
@@ -54,20 +56,25 @@ describe('footage that gave no reel rests for a few days (Dec 2026: the same vid
 });
 
 describe('the story decides the length (client, 2026-12-06)', () => {
-  it('the default finished range starts at 60 s and still ends under the platform line', () => {
+  it('the default finished range is 40-90 s (decision 2026-12-09) and ends under the platform line', () => {
     const cfg = fs.readFileSync(path.resolve(__dirname, '..', 'config', 'config.ts'), 'utf8');
-    expect(cfg).toMatch(/REEL_FINAL_MIN_SEC: int\(60\)/);
-    expect(cfg).toMatch(/REEL_FINAL_MAX_SEC: int\(175\)/);
+    expect(cfg).toMatch(/REEL_FINAL_MIN_SEC: int\(40\)/);
+    expect(cfg).toMatch(/REEL_FINAL_MAX_SEC: int\(90\)/);
   });
 
-  it('the director is told not to stitch or stretch, and that a shorter complete story is as good', () => {
-    const d = longDirector(60, 175);
-    expect(d).toMatch(/60-175 seconds/);
-    expect(d).toMatch(/STORY DECIDES/);
+  it('the director is told not to stitch or stretch, and to aim for 45-60 s inside 40-90 s', () => {
+    expect(aimRange(40, 90)).toEqual({ min: 45, max: 60 });
+    const d = longDirector(40, 90);
+    expect(d).toMatch(/40-90 seconds/);
+    expect(d).toMatch(/AIM for 45-60 seconds/);
     expect(d).toMatch(/NEVER join separate passages/);
-    const u = buildDirectorUser({ brief: 'b', targetReels: 1, minSec: 72, maxSec: 217, finalMinSec: 60, finalMaxSec: 175, allowCrossVideo: true, research: '', doNotRepeat: [], material: '', requestCount: 2 });
-    expect(u).toMatch(/The story decides where inside this range/);
+    expect(longDirector(60, 175)).toMatch(/STORY DECIDES/);
+    const u = buildDirectorUser({ brief: 'b', targetReels: 1, minSec: 44, maxSec: 102, finalMinSec: 40, finalMaxSec: 90, allowCrossVideo: true, research: '', doNotRepeat: [], material: '', requestCount: 2 });
+    expect(u).toMatch(/AIM for a finished reel of 45-60 s/);
+    expect(u).toMatch(/90 s is a hard limit/);
     expect(u).not.toMatch(/sweet spot/);
+    expect(longCritic(40, 90)).toMatch(/45-60 seconds is the target/);
+    expect(miningSystem({ min: 40, max: 90 })).toMatch(/40-90 seconds, most around 45-60/);
   });
 
   it('the critic does not mark a complete shorter story down for its length', () => {

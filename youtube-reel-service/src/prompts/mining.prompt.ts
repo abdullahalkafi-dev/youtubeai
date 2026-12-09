@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MOMENT_TYPES } from '../db/schemas/reel-moment.schema';
 import { renderChannelProfile } from './channel-profile';
+import { aimRange } from '../pipeline/reel-length';
 
 /** Bump when the mining rules change: videos mined with an older version can be re-mined selectively. */
 export const MINING_VERSION = 'mine-v1';
@@ -9,7 +10,7 @@ export function miningSystem(range: { min: number; max: number }): string {
   // a complete story is marked as ONE moment even when it is longer than the reel: the editor condenses it
   const longStory = Math.round((range.max * 1.15) / 10) * 10;
   return `You are the senior story editor of a YouTube channel. You read the full transcript of one long-form video
-and extract EVERY passage that could become a high-retention vertical reel (finished reels run ${range.min}-${range.max} seconds). You are mining raw material for the
+and extract EVERY passage that could become a high-retention vertical reel (finished reels run ${range.min}-${range.max} seconds, most around ${aimRange(range.min, range.max).min}-${aimRange(range.min, range.max).max}). You are mining raw material for the
 "moment bank"; a different editor will later assemble final reels, possibly trimming or combining passages.
 
 ${renderChannelProfile()}

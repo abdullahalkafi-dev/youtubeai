@@ -110,8 +110,11 @@ const EnvSchema = z.object({
   REEL_LENGTH_MODE: z.enum(['short', 'long']).default('long'),
   // Length of the FINISHED file (after pause cuts, speed-up and the ending sound): 2 to 3 minutes (client decision 2026-12-01). The maximum must stay 5 s under the shortest platform limit (YouTube turns a Short of 3:00 into a normal video); the service refuses to start otherwise.
   // Client decision 2026-12-06: 2-3 minutes is not a fixed rule, the story decides (80-90 s is fine when the story fits). 2026-12-01 to 12-05 the floor was 120 s and 16 of 27 campaigns made nothing (stitching passages to reach the floor).
-  REEL_FINAL_MIN_SEC: int(60),
-  REEL_FINAL_MAX_SEC: int(175),
+  // Decision 2026-12-09 (audit Nov 17-Dec 9, YouTube views at 3 days): all 8 best reels ever were 28-43 s; under 45 s median ~2,600, 45-70 s ~2,900,
+  // 70-100 s ~1,000, over 100 s ~1,900; since the 2-3 minute switch the median fell to ~1,600, and Instagram refused every reel over ~60 s.
+  // So 40-90 s, and the prompts AIM for the short part of it (reel-length.ts aimRange: 45-60 s) and go longer only when the story needs it.
+  REEL_FINAL_MIN_SEC: int(40),
+  REEL_FINAL_MAX_SEC: int(90),
   // Measure word times on the reel's own audio (one short transcription per render) so cuts, captions and pictures sit on the voice.
   REEL_STT_REALIGN: bool(true),
   // Ending sound effect: one recorded, license-free file (assets/sfx) plays in a short tail after the last word.

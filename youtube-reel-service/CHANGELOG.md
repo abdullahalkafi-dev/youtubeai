@@ -6,6 +6,21 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-09 Reels are 40-90 s, aiming for 45-60 s
+
+**Why:** audit of YouTube Shorts views at 3 days (Nov 17-Dec 9): the 8 most-viewed reels ever were all 28-43 s (top 33k). Median by length: under 45 s ~2,600
+(n 44), 45-70 s ~2,900 (n 4), 70-100 s ~1,000 (n 2), over 100 s ~1,900 (n 5). Daily median fell from ~2,600 to ~1,600 after the Dec 1 switch to 2-3 minutes.
+Instagram refused every reel over ~60 s (12 of 12). Failed daily campaigns spent ~2.3M prompt tokens Dec 2-7, mostly long-format quality-bar misses.
+
+**What:** `REEL_FINAL_MIN_SEC` 40, `REEL_FINAL_MAX_SEC` 90 (config defaults; the server `.env.prod` does not set them). `aimRange()` in
+`pipeline/reel-length.ts` (40-90 -> 45-60) is told to the director (system + user message), critic and story miner as a soft target; only the range is
+enforced. Only campaigns created after the deploy get the new length.
+
+**Check:** `ops:report 3`; new campaigns' `settings.finalMinSec/finalMaxSec` = 40/90; reel `durationSec` mostly 45-60.
+**Undo:** set `REEL_FINAL_MIN_SEC=60` and `REEL_FINAL_MAX_SEC=175` in the reel `.env.prod` and restart the stack.
+
+---
+
 ## 2026-12-06 The story decides the length (60-175 s); failed footage rests 3 days; real rejection reasons
 
 **Why (read-only audit of `reel_campaigns`, Nov 17 - Dec 6):** short era (Nov 17-30) 44 campaigns, 31 made reels (70%), 13 failed, 0.77M prompt tokens on failed ones (18% of spend); 2-3 minute era (Nov 30 - Dec 6) 27 campaigns, 11 made reels (41%), 16 failed, 2.39M tokens on failed ones (61% of spend, about 7x per day). Causes: (1) the 120 s floor made the director stitch passages (critic: "backward splice", "stalls", director: "totals only 131 s, cannot support 147-217 s"), 1.7 ideas per campaign against 2.5; three ideas were thrown out for being 1.5-3 s short; (2) the same footage came back every day (Yella Beezy Thanksgiving 4 days, Lil Durk bond 3, Sauce Walka 4 campaigns on the same 16 moments: about 1.4M of the 2.39M); (3) failure notes did not say why (the first critic note is sometimes praise). Also read: the critic's score does NOT predict views (score 65-74 averaged 4,473 YouTube views, 75+ averaged 3,013; n=81), so the quality bar itself is left as it is for now (see "Not changed").

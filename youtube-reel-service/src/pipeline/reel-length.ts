@@ -71,6 +71,14 @@ export function finishedRange(env: LengthEnv): { min: number; max: number } {
   return env.REEL_LENGTH_MODE === 'short' ? { min: 30, max: 60 } : { min: env.REEL_FINAL_MIN_SEC, max: env.REEL_FINAL_MAX_SEC };
 }
 
+/**
+ * The part of the finished range a reel should AIM for (decision 2026-12-09: 40-90 s allowed, aim 45-60 s). Told to the director, the critic and the
+ * story miner as a soft target; only the range itself is a hard rule. Computed from the range so no length is typed into a prompt.
+ */
+export function aimRange(min: number, max: number): { min: number; max: number } {
+  return { min: Math.min(max, min + 5), max: Math.max(min + 5, Math.round(min + (max - min) * 0.4)) };
+}
+
 /** The length settings a NEW campaign is created with. */
 export function campaignLength(env: LengthEnv): CampaignLength {
   if (env.REEL_LENGTH_MODE === 'short') return { minSec: 30, maxSec: 60 };
