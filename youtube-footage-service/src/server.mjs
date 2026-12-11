@@ -1,5 +1,7 @@
-// Footage service: runs the v3 footage engine (src/v3) for asks that come from the chat, one job per ask.
+// Footage service: runs the v3 footage engine (src/v3), one job per ask (from the Find Clips page, or the chat when on).
 //   POST /api/footage/internal/jobs        backend only (x-footage-key): queue a job, returns {jobId}
+//   GET  /api/footage/jobs?channelId=      Find Clips page: his asks on this channel, newest first (owner or admin)
+//   POST /api/footage/jobs {channelId,ask} Find Clips page: a new ask (owner or admin)
 //   GET  /api/footage/jobs/:id             the client's view (same login as the main app; owner or admin)
 //   GET  /api/footage/files/:id/<file>?k=  clip / poster / loop file; k is a per-job signature (video tags cannot send a login)
 //   GET  /api/footage/health
@@ -25,7 +27,6 @@ const C = {
   jwtSecret: env.JWT_SECRET || '',
   internalKey: env.FOOTAGE_INTERNAL_KEY || '',
   concurrency: num(env.FOOTAGE_CONCURRENCY, 2),
-  dailyJobs: num(env.FOOTAGE_DAILY_JOBS, 40),
   staleHours: num(env.FOOTAGE_STALE_HOURS, 6),
   maxAttempts: 2,
   keepDays: num(env.FOOTAGE_KEEP_DAYS, 30),
@@ -65,6 +66,7 @@ async function connect() {
   channels = db.collection('channels');
   await jobs.createIndex({ status: 1, createdAt: 1 });
   await jobs.createIndex({ threadId: 1, createdAt: -1 });
+  await jobs.createIndex({ channelId: 1, createdAt: -1 });
 }
 
 // ---------- auth ----------
@@ -85,16 +87,41 @@ function verifyJwt(token) {
 const fileKey = (id) => crypto.createHmac('sha256', C.fileSecret).update(id).digest('base64url').slice(0, 32);
 const sameKey = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
-async function canSee(req, job) {
+/** The logged-in user of this request (same JWT as the main app), or an HTTP code. */
+async function whoIs(req) {
   const auth = req.headers.authorization || '';
   const payload = verifyJwt(auth.startsWith('Bearer ') ? auth.slice(7) : '');
   if (!payload?.sub || !ObjectId.isValid(payload.sub)) return 401;
   const user = await users.findOne({ _id: new ObjectId(payload.sub) }, { projection: { role: 1 } });
-  if (!user) return 401;
+  return user || 401;
+}
+/** 0 when the user may use this channel's jobs (owner, or admin), else 403. */
+async function ownsChannel(user, channelId) {
   if (user.role === 'ADMIN') return 0;
-  if (!job.channelId || !ObjectId.isValid(job.channelId)) return 403;
-  const ch = await channels.findOne({ _id: new ObjectId(job.channelId) }, { projection: { userId: 1 } });
+  if (!channelId || !ObjectId.isValid(String(channelId))) return 403;
+  const ch = await channels.findOne({ _id: new ObjectId(String(channelId)) }, { projection: { userId: 1 } });
   return ch && String(ch.userId) === String(user._id) ? 0 : 403;
+}
+async function canSee(req, job) {
+  const user = await whoIs(req);
+  return user === 401 ? 401 : ownsChannel(user, job.channelId);
+}
+
+/** Queue one job. The same ask in the same chat / on the same channel within 3 minutes (double click, retry) is one job. */
+async function queueJob({ ask, context = null, type = null, userId = null, channelId = null, threadId = null, source }) {
+  const dupWhere = threadId ? { threadId: String(threadId) } : { channelId: channelId ? String(channelId) : null, source };
+  const dup = await jobs.findOne({ ...dupWhere, ask, createdAt: { $gt: new Date(Date.now() - 180_000) } });
+  if (dup) return { id: dup._id, existing: true };
+  const id = `fj-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(6).toString('hex')}`;
+  await jobs.insertOne({
+    _id: id, status: 'queued', ask, context: context ? String(context).slice(-6000) : null,
+    type: ['words', 'news', 'broll', 'visuals', 'original'].includes(type) ? type : null,
+    userId: userId ? String(userId) : null, channelId: channelId ? String(channelId) : null, threadId: threadId ? String(threadId) : null,
+    source, attempts: 0, createdAt: new Date(),
+  });
+  log(`[${id}] queued from ${source}${threadId ? ' thread ' + threadId : ''}`);
+  setImmediate(pump);
+  return { id, existing: false };
 }
 
 // ---------- the client's view of a job ----------
@@ -259,7 +286,7 @@ async function handle(req, res) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (p === '/api/footage/health') {
@@ -272,23 +299,31 @@ async function handle(req, res) {
     const b = await body(req);
     const ask = String(b.ask || '').trim().slice(0, 4000);
     if (!ask) return send(res, 400, { message: 'ask missing' });
-    const type = ['words', 'news', 'broll', 'visuals', 'original'].includes(b.type) ? b.type : null;
-    // the same ask twice in one chat within 3 minutes (double send, retry) is one job
-    if (b.threadId) {
-      const dup = await jobs.findOne({ threadId: String(b.threadId), ask, createdAt: { $gt: new Date(Date.now() - 180_000) } });
-      if (dup) return send(res, 200, { jobId: dup._id, existing: true });
+    const q = await queueJob({ ask, context: b.context, type: b.type, userId: b.userId, channelId: b.channelId, threadId: b.threadId, source: 'chat' });
+    return send(res, q.existing ? 200 : 201, { jobId: q.id, ...(q.existing ? { existing: true } : {}) });
+  }
+
+  // the Find Clips page: his asks on this channel, and a new ask
+  if (p === '/api/footage/jobs') {
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    if (req.method === 'GET') {
+      const channelId = url.searchParams.get('channelId');
+      const denied = await ownsChannel(user, channelId);
+      if (denied) return send(res, denied, { message: 'not yours' });
+      const list = await jobs.find({ channelId: String(channelId) }).sort({ createdAt: -1 }).limit(60).toArray();
+      return send(res, 200, { enabled: C.enabled, jobs: list.map((j) => { const v = view(j); return { id: v.id, ask: v.ask, status: v.status, stepText: v.stepText || null, type: v.type || null, shown: v.shown || 0, strong: v.strong || 0, createdAt: v.createdAt, finishedAt: v.finishedAt }; }) });
     }
-    const today = await jobs.countDocuments({ createdAt: { $gt: new Date(Date.now() - 864e5) } });
-    if (today >= C.dailyJobs) { log(`daily cap ${C.dailyJobs} reached, ask refused: ${ask.slice(0, 80)}`); return send(res, 429, { message: 'daily cap' }); }
-    const id = `fj-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(6).toString('hex')}`;
-    await jobs.insertOne({
-      _id: id, status: 'queued', ask, context: b.context ? String(b.context).slice(-6000) : null, type,
-      userId: b.userId ? String(b.userId) : null, channelId: b.channelId ? String(b.channelId) : null, threadId: b.threadId ? String(b.threadId) : null,
-      attempts: 0, createdAt: new Date(),
-    });
-    log(`[${id}] queued from thread ${b.threadId || '-'}`);
-    setImmediate(pump);
-    return send(res, 201, { jobId: id });
+    if (req.method === 'POST') {
+      const b = await body(req);
+      const denied = await ownsChannel(user, b.channelId);
+      if (denied) return send(res, denied, { message: 'not yours' });
+      if (!C.enabled) return send(res, 503, { message: 'Finding clips is paused right now. Try again later.' });
+      const ask = String(b.ask || '').trim().slice(0, 4000);
+      if (ask.length < 3) return send(res, 400, { message: 'Tell it what clips you need.' });
+      const q = await queueJob({ ask, userId: user._id, channelId: b.channelId, source: 'clips-page' });
+      return send(res, q.existing ? 200 : 201, view(await jobs.findOne({ _id: q.id })));
+    }
   }
 
   let m = /^\/api\/footage\/jobs\/([^/]+)$/.exec(p);
@@ -326,7 +361,7 @@ async function main() {
   // jobs that were running when the service stopped go back in line; run.mjs resumes from their saved steps
   const back = await jobs.updateMany({ status: 'running' }, { $set: { status: 'queued' } });
   if (back.modifiedCount) log(`resumed ${back.modifiedCount} interrupted job(s)`);
-  http.createServer((req, res) => handle(req, res).catch((e) => { log('request error', e.message); if (!res.headersSent) send(res, 500, { message: 'error' }); })).listen(C.port, () => log(`footage service on :${C.port} | enabled=${C.enabled} concurrency=${C.concurrency} daily=${C.dailyJobs}`));
+  http.createServer((req, res) => handle(req, res).catch((e) => { log('request error', e.message); if (!res.headersSent) send(res, 500, { message: 'error' }); })).listen(C.port, () => log(`footage service on :${C.port} | enabled=${C.enabled} concurrency=${C.concurrency}`));
   setInterval(() => void pump(), 15_000);
   setInterval(() => void cleanup().catch((e) => log('cleanup failed', e.message)), 3600_000);
   void pump();

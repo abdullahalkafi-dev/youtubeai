@@ -33,6 +33,7 @@ export const ROUTES = {
   scripts: '/scripts',
   reels: '/reels',
   podcast: '/podcast',
+  clips: '/clips',
   queue: '/queue',
   settings: '/settings',
   login: '/login',
@@ -44,6 +45,7 @@ export const NAV_ITEMS = [
   { label: 'Scripts Studio', href: ROUTES.scripts, icon: 'ScrollText' },
   { label: 'Reels Studio', href: ROUTES.reels, icon: 'Clapperboard' },
   { label: 'Podcast', href: ROUTES.podcast, icon: 'Podcast' },
+  { label: 'Find Clips', href: ROUTES.clips, icon: 'Film' },
   { label: 'Trending', href: ROUTES.trends, icon: 'TrendingUp' },
   { label: 'AI Content Chat', href: ROUTES.chat, icon: 'MessageSquare' },
 ] as const

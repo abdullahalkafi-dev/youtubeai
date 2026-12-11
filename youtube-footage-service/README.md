@@ -1,8 +1,9 @@
 # Footage service
 
-Finds, downloads, cuts and checks real footage for the client's chat asks. When the chat router marks an ask as a
-footage ask, the backend queues a job here; the clips show up under the chat reply a few minutes later (the client can
-leave the chat).
+Finds, downloads, cuts and checks real footage for the client. He asks on the **Find Clips** page of the website
+(`/clips`): he types or says what he needs, a job is queued here, and the clips show up under his ask a few minutes later
+(he can leave the page). The chat can queue jobs too (the router marks a footage ask), but that is **off** for now
+(`FOOTAGE_JOBS=off` in the backend) until the page is proven with his feedback.
 
 The engine is the footage lab's v3 (`src/v3`, tested Dec 10-11, see `youtube-footage-lab-v2/docs/18-v3-live-test-dec11.md`).
 `src/server.mjs` adds the queue, the client view, signed file links and cleanup.
@@ -24,7 +25,12 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 ## API (nginx: `/api/footage/` -> 127.0.0.1:5005)
 
 - `POST /api/footage/internal/jobs` (header `x-footage-key`; backend only): `{ask, context, channelId, threadId}` -> `{jobId}`.
-  The same ask in the same chat within 3 minutes returns the same job. Daily cap: `FOOTAGE_DAILY_JOBS`.
+  The same ask in the same chat within 3 minutes returns the same job.
+- `GET /api/footage/jobs?channelId=` (main app login; channel owner or admin): the Find Clips list, newest 60 asks
+  (`id, ask, status, stepText, type, shown, strong, createdAt, finishedAt`) + `enabled`.
+- `POST /api/footage/jobs` `{channelId, ask}` (same login): a new ask from the Find Clips page (`source: clips-page`).
+  The same ask on the same channel within 3 minutes returns the same job. 503 when `FOOTAGE_ENABLED=false`.
+  No daily cap, on purpose (he sometimes needs several asks in a row).
 - `GET /api/footage/jobs/:id` (main app login; channel owner or admin): `working` (+ step text), `done` (clips) or `empty`.
 - `GET /api/footage/files/:id/<clips/x.mp4|clips/x_f1.jpg|loop/loop.mp4>?k=...[&dl=1]`: files, signed per job (video tags
   cannot send a login). Range requests work.
@@ -45,9 +51,9 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 
 ## Switches
 
-- `FOOTAGE_ENABLED=false` (service): no new jobs; the chat replies as before without the clips card.
-- `FOOTAGE_JOBS=off` (backend): the chat never asks for clips.
-- `FOOTAGE_CONCURRENCY` (2), `FOOTAGE_DAILY_JOBS` (40), `FOOTAGE_KEEP_DAYS` (30: clip files, the links stay),
+- `FOOTAGE_ENABLED=false` (service): no new jobs; the page says finding clips is paused, the chat replies as before.
+- `FOOTAGE_JOBS` (backend, default `off`): `on` lets the chat queue jobs for footage asks (clips card under the reply).
+- `FOOTAGE_CONCURRENCY` (2; more asks wait in the queue), `FOOTAGE_KEEP_DAYS` (30: clip files, the links stay),
   `FOOTAGE_SOURCE_DAYS` (3: downloaded videos), `FOOTAGE_STALE_HOURS` (6), per-job caps `CAP_CREDITS` (160),
   `CAP_USD` (0.4), `CAP_MINUTES` (90), `CAP_DOWNLOADS` (25).
 

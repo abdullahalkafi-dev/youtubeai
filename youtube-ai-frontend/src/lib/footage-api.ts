@@ -80,3 +80,43 @@ export function footageFileUrl(path: string | null | undefined, download = false
   if (!path) return undefined
   return `${getApiBaseUrl()}${path}${download ? '&dl=1' : ''}`
 }
+
+export interface FootageAskRow {
+  id: string
+  ask: string
+  status: 'working' | 'done' | 'empty'
+  stepText: string | null
+  type: FootageType | null
+  shown: number
+  strong: number
+  createdAt: string
+  finishedAt: string | null
+}
+
+async function footageRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
+  const res = await fetch(`${getApiBaseUrl()}/api/footage${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(20000),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    const err = new FootageRequestError(res.status)
+    if (data?.message && res.status !== 401 && res.status !== 403) err.message = String(data.message)
+    throw err
+  }
+  return res.json()
+}
+
+/** The Find Clips page: his asks on this channel (newest first), and a new ask. */
+export const footageApi = {
+  list: (channelId: string) =>
+    footageRequest<{ enabled: boolean; jobs: FootageAskRow[] }>(`/jobs?channelId=${encodeURIComponent(channelId)}`),
+  ask: (channelId: string, ask: string) =>
+    footageRequest<FootageJobView>('/jobs', { method: 'POST', body: JSON.stringify({ channelId, ask }) }),
+}

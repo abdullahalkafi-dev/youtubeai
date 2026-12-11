@@ -5,7 +5,8 @@ import { Injectable, Logger } from '@nestjs/common';
  * The job runs there for minutes; the reply only carries its id (metadata.footageJob) and the chat page shows the clips
  * when they are ready. Any problem here is logged for the developer and the reply simply goes out without the card.
  *
- * env: FOOTAGE_SERVICE_URL (http://footage:5005), FOOTAGE_INTERNAL_KEY (shared with the service), FOOTAGE_JOBS=off to stop.
+ * env: FOOTAGE_SERVICE_URL (http://footage:5005), FOOTAGE_INTERNAL_KEY (shared with the service), FOOTAGE_JOBS=on to start
+ * jobs from the chat. Off by default since Dec 11: the client asks on the Find Clips page first; the chat comes later.
  */
 @Injectable()
 export class FootageJobsService {
@@ -13,7 +14,7 @@ export class FootageJobsService {
 
   enabled(): boolean {
     return (
-      (process.env.FOOTAGE_JOBS || 'on').toLowerCase() !== 'off' &&
+      (process.env.FOOTAGE_JOBS || 'off').toLowerCase() === 'on' &&
       !!process.env.FOOTAGE_SERVICE_URL &&
       !!process.env.FOOTAGE_INTERNAL_KEY
     );

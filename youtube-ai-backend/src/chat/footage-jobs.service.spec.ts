@@ -7,7 +7,7 @@ describe('FootageJobsService', () => {
   beforeEach(() => {
     process.env.FOOTAGE_SERVICE_URL = 'http://footage:5005';
     process.env.FOOTAGE_INTERNAL_KEY = 'k';
-    delete process.env.FOOTAGE_JOBS;
+    process.env.FOOTAGE_JOBS = 'on';
     fetchMock = jest.fn();
     (global as any).fetch = fetchMock;
   });
@@ -27,10 +27,12 @@ describe('FootageJobsService', () => {
     expect(JSON.parse(init.body)).toMatchObject({ ask: params.ask, context: 'earlier chat', channelId: 'c1', threadId: 't1' });
   });
 
-  it('is off with FOOTAGE_JOBS=off or without the service settings, and never calls the service', async () => {
+  it('is off by default, with FOOTAGE_JOBS=off, or without the service settings, and never calls the service', async () => {
+    delete process.env.FOOTAGE_JOBS;
+    expect(await new FootageJobsService().start(params)).toBeNull();
     process.env.FOOTAGE_JOBS = 'off';
     expect(await new FootageJobsService().start(params)).toBeNull();
-    delete process.env.FOOTAGE_JOBS;
+    process.env.FOOTAGE_JOBS = 'on';
     delete process.env.FOOTAGE_INTERNAL_KEY;
     expect(await new FootageJobsService().start(params)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
