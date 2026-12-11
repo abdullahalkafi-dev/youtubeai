@@ -239,7 +239,7 @@ export default function ClipsPage() {
                 </button>
                 {open.has(r.id) && (
                   <div className="px-3.5 pb-3.5 -mt-2">
-                    <FootageCard jobId={r.id} />
+                    <FootageCard jobId={r.id} where="page" />
                   </div>
                 )}
               </li>

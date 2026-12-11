@@ -96,7 +96,7 @@ function ClipCard({ clip }: { clip: FootageClip }) {
  * Real clips cut for this reply by the footage service. Shows progress while the job runs (it keeps running if the
  * client leaves), then the clips. Problems never show here: a job that found nothing just says so calmly.
  */
-export function FootageCard({ jobId }: { jobId: string }) {
+export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 'chat' | 'page' }) {
   const [job, setJob] = useState<FootageJobView | null>(null)
   const [hidden, setHidden] = useState(false)
   const [showAll, setShowAll] = useState(false)
@@ -149,7 +149,7 @@ export function FootageCard({ jobId }: { jobId: string }) {
           <div>
             <div className="font-medium">{job?.stepText || 'Starting'}…</div>
             <div className="text-xs text-gray-500">
-              Finding and cutting real clips takes a few minutes. You can leave this chat; they will be here when you come back.
+              Finding and cutting real clips takes a few minutes. You can leave this {where}; they will be here when you come back.
             </div>
           </div>
         </div>
