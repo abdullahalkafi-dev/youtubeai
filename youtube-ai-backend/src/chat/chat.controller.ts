@@ -290,9 +290,19 @@ export class ChatController {
       omitPeople?: string[];
       style?: 'urban' | 'quote';
       exactText?: boolean;
+      live?: boolean;
     },
   ) {
     return this.chatService.generateThumbnailImage(id, body);
+  }
+
+  /** New-look thumbnails: switch the LIVE badge on or off (the same picture, no AI call). */
+  @Post('threads/:id/thumbnail-live')
+  setThumbnailLive(
+    @Param('id') id: string,
+    @Body() body: { messageId: string; imageId: string; live: boolean },
+  ) {
+    return this.chatService.setThumbnailLive(id, body);
   }
 
   @Post('threads/:id/generate-scene-image')

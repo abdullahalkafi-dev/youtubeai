@@ -108,6 +108,7 @@ import {
 } from './thumbnail-intent';
 import { autoImageMetadata } from './thumbnail-concepts';
 import { THUMBNAIL_MARKDOWN } from './studio/studio.prompts';
+import { asksForLive, chosenHostFile, isLiveBroadcast, reactionHostFor, shortLookOn } from '../openai/prompts/thumbnail-look';
 import { ThumbnailStyleService } from '../openai/thumbnail-styles/thumbnail-style.service';
 import { NewsTag, STYLE_TITLES, ThumbnailStyleId, isThumbnailStyle, twoLines } from '../openai/thumbnail-styles/style-plan';
 import { cleanRewordText, removeTextPrompt, rewordPrompt } from './thumbnail-reword';
@@ -3546,6 +3547,8 @@ Hard rules:
       style?: ThumbnailStyleId;
       /** The client typed these words for a style: print them as they are. */
       exactText?: boolean;
+      /** Short look: LIVE badge on (true) or off (false); absent = decided from the chat and the video. */
+      live?: boolean;
     },
   ) {
     const style = isThumbnailStyle(dto.style) ? dto.style : undefined;
@@ -3673,6 +3676,20 @@ Hard rules:
       referenceImageUrls = people
         .map((p) => p.imageUrl)
         .filter((url): url is string => !!url);
+    }
+
+    // The short look (THUMBNAIL_LOOK, on by default) makes Concept 1 and 2 the new way. If that fails for any
+    // reason, the classic image below is made instead, so the client always gets a picture.
+    if (shortLookOn() && /^concept\s*[12]\b/i.test(dto.conceptTitle || '')) {
+      const shortImage = await this.runShortConcept(threadId, thread, dto, {
+        videoDoc,
+        referenceImageUrls: referenceImageUrls || [],
+        aspectRatio: resolvedAspectRatio,
+        excludeHost: excludeHost === true,
+        excludeLogo,
+        customHostUrl: effectiveCustomHostUrl,
+      });
+      if (shortImage) return shortImage;
     }
 
     const storyContext = await this.openaiService.extractStoryContextFromThread(
@@ -5217,6 +5234,191 @@ Hard rules:
       this.logger.warn(`[ThumbnailRescue] thread ${params.threadId}: failed (${err?.message || err}); keeping the reply`);
       return null;
     }
+  }
+
+  /**
+   * Short look Concept 1 ("the claim") or Concept 2 ("the reaction", the host drawn large from one of his photos).
+   * Returns null when the new way could not make an image, so the caller makes the classic one.
+   * At most one extra image is made to fix a face that does not match or a misspelled headline.
+   */
+  private async runShortConcept(
+    threadId: string,
+    thread: any,
+    dto: Parameters<ChatService['runThumbnailGeneration']>[1],
+    ctx: {
+      videoDoc: any;
+      referenceImageUrls: string[];
+      aspectRatio: '16:9' | '9:16';
+      excludeHost: boolean;
+      excludeLogo: boolean;
+      customHostUrl?: string;
+    },
+  ) {
+    const reaction = /^concept\s*2\b/i.test(dto.conceptTitle || '');
+    const live = this.thumbnailIsLive(thread, dto, ctx.videoDoc);
+    let hostFile: string | undefined;
+    let hostBuffer: Buffer | undefined;
+    if (reaction && !ctx.excludeHost) {
+      if (ctx.customHostUrl) hostBuffer = await this.openaiService.loadImage(ctx.customHostUrl).catch(() => undefined);
+      if (!hostBuffer) hostFile = chosenHostFile(dto.selectedHostImage) || reactionHostFor(`${threadId}:${dto.messageId || dto.text}`);
+    }
+    const logoPosition = ctx.excludeLogo ? 'none' : dto.logoPosition || 'top-right';
+    const extra = [
+      dto.customLayoutInstructions,
+      dto.omitPeople?.length
+        ? `Do not show ${dto.omitPeople.join(' or ')}; carry the same feeling with a symbolic scene (an empty chair, a closed door, a shadow) instead of drawing anyone's face`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('. ');
+    const params = {
+      variant: (reaction ? 'reaction' : 'claim') as 'reaction' | 'claim',
+      text: dto.text || '',
+      visual: dto.visual || '',
+      colors: dto.colors,
+      referenceImageUrls: ctx.referenceImageUrls,
+      hostFile,
+      hostBuffer,
+      aspectRatio: ctx.aspectRatio,
+      logoPosition: logoPosition as 'top-left' | 'top-right' | 'none',
+      excludeLogo: ctx.excludeLogo,
+      live,
+      extra: extra || undefined,
+    };
+
+    let result: Awaited<ReturnType<OpenAIService['generateShortThumbnail']>>;
+    try {
+      result = await this.openaiService.generateShortThumbnail(params);
+    } catch (err: any) {
+      this.logger.warn(`[Thumbnail] short look failed for ${dto.conceptTitle} (${err.message}); making the classic image`);
+      return null;
+    }
+
+    // One extra image at most: for a face that does not match the photo, or a headline the reader got wrong.
+    let retryLeft = true;
+    const remake = async (fix: string) => {
+      retryLeft = false;
+      try {
+        result = await this.openaiService.generateShortThumbnail({ ...params, extra: [params.extra, fix].filter(Boolean).join('. ') });
+        return true;
+      } catch (err: any) {
+        this.logger.warn(`[Thumbnail] short look retry failed: ${err.message}`);
+        return false;
+      }
+    };
+    const notes: string[] = [];
+    const subjectPhoto = ctx.referenceImageUrls[0];
+    if (subjectPhoto) {
+      const anyFace = reaction && !!(hostFile || hostBuffer);
+      let likeness = await this.openaiService.reviewThumbnailLikeness({ imageUrl: result.imageUrl, referenceUrl: subjectPhoto, anyFace });
+      if (!likeness.ok) {
+        this.logger.warn(`[Thumbnail] short look likeness check failed (${likeness.issue}); retrying once`);
+        if (
+          await remake(
+            'IDENTITY: the story subject must match reference photo 1 exactly (same face shape, nose, eyes, jawline, age, skin tone, hair and facial hair) even though the expression is different',
+          )
+        ) {
+          likeness = await this.openaiService.reviewThumbnailLikeness({ imageUrl: result.imageUrl, referenceUrl: subjectPhoto, anyFace });
+        }
+        if (!likeness.ok) notes.push('The face may not match the photo closely. Compare it with the original before using it.');
+      }
+    }
+    if (dto.text?.trim()) {
+      const ignoreLabels = [result.nameTag, live ? 'LIVE' : ''].filter((l): l is string => !!l);
+      const read = () =>
+        this.openaiService.reviewThumbnailText({
+          imageUrl: result.imageUrl,
+          headline: dto.text,
+          excludeLogo: ctx.excludeLogo,
+          excludeHost: true,
+          ignoreLabels,
+        });
+      let check = await read();
+      if (!check.ok && retryLeft && (await remake(`SPELLING: the headline must read exactly "${dto.text.replace(/\s+\/\s+/g, ' ')}", every letter`))) {
+        check = await read();
+      }
+      if (!check.ok) notes.push(...check.issues);
+    }
+
+    const imageObj = {
+      id: new Types.ObjectId().toString(),
+      url: result.imageUrl,
+      cleanBackgroundUrl: result.cleanBackgroundUrl,
+      prompt: result.revisedPrompt,
+      conceptTitle: dto.conceptTitle || 'Concept',
+      textOverlay: dto.text || '',
+      visualDescription: dto.visual || '',
+      // No pasted host photo: in Concept 2 he is part of the picture, so edits must not paste a second one.
+      selectedHostImage: 'none',
+      logoPosition,
+      aspectRatio: ctx.aspectRatio,
+      mode: 'thumbnail',
+      reviewIssues: notes,
+      look: 'short' as const,
+      live,
+      ...(reaction && (hostFile || hostBuffer) ? { reactionHost: hostFile || 'custom' } : {}),
+      createdAt: new Date(),
+    };
+
+    const messageId =
+      dto.messageId && Types.ObjectId.isValid(dto.messageId)
+        ? new Types.ObjectId(dto.messageId)
+        : [...(thread.messages || [])].reverse().find((m: any) => m.role === 'assistant' && String(m.content || '').includes('Concept'))?._id;
+    if (messageId) {
+      await this.threadModel.updateOne(
+        { _id: threadId, 'messages._id': messageId },
+        {
+          $push: { 'messages.$.metadata.images': imageObj },
+          $unset: { [`messages.$.metadata.waitingPhotos.${this.conceptKey(dto.conceptTitle)}`]: 1 },
+        },
+      );
+    }
+    return { imageUrl: result.imageUrl, cleanBackgroundUrl: result.cleanBackgroundUrl, revisedPrompt: result.revisedPrompt, image: imageObj };
+  }
+
+  /**
+   * Is this thumbnail for a live video? The card's switch wins; otherwise YouTube says the video is live or
+   * scheduled, or the client's asks around this reply talk about a live ("I want to do a live video on ...").
+   */
+  private thumbnailIsLive(thread: any, dto: { live?: boolean; messageId?: string; text?: string; videoTitle?: string }, videoDoc: any): boolean {
+    if (typeof dto.live === 'boolean') return dto.live;
+    if (isLiveBroadcast(videoDoc?.liveBroadcastContent)) return true;
+    const messages: any[] = thread.messages || [];
+    const at = dto.messageId ? messages.findIndex((m) => String(m._id) === dto.messageId) : -1;
+    const asks = messages
+      .slice(0, at === -1 ? messages.length : at)
+      .filter((m) => m.role === 'user')
+      .slice(-3)
+      .map((m) => m.content);
+    return asksForLive([...asks, thread.title, dto.videoTitle, dto.text]);
+  }
+
+  /** The LIVE switch on a short-look card: the same picture with the badge added or removed (no AI call). */
+  async setThumbnailLive(threadId: string, body: { messageId: string; imageId: string; live: boolean }) {
+    if (!Types.ObjectId.isValid(threadId) || !Types.ObjectId.isValid(body?.messageId || '') || !body?.imageId) {
+      throw new BadRequestException('messageId and imageId are required');
+    }
+    const thread: any = await this.threadModel.findById(threadId).lean();
+    if (!thread) throw new NotFoundException(`Thread ${threadId} not found`);
+    const message = (thread.messages || []).find((m: any) => String(m._id) === body.messageId);
+    const image = (message?.metadata?.images || []).find((img: any) => img?.id === body.imageId);
+    if (!image) throw new NotFoundException('Image not found');
+    if (image.look !== 'short' || !image.cleanBackgroundUrl) {
+      throw new BadRequestException('The LIVE badge can be switched only on new-look Concept 1 and 2 images.');
+    }
+    const live = body.live === true;
+    const url = await this.openaiService.composeShortThumbnail({
+      backgroundInput: image.cleanBackgroundUrl,
+      logoPosition: image.logoPosition,
+      aspectRatio: image.aspectRatio,
+      live,
+    });
+    await this.threadModel.updateOne(
+      { _id: threadId },
+      { $set: { 'messages.$[m].metadata.images.$[i].url': url, 'messages.$[m].metadata.images.$[i].live': live } },
+      { arrayFilters: [{ 'm._id': new Types.ObjectId(body.messageId) }, { 'i.id': body.imageId }] },
+    );
+    return { url, live, image: { ...image, url, live } };
   }
 
   /** "Concept 1" -> "concept_1": a safe key for a concept inside message metadata. */

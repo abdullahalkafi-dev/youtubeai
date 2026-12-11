@@ -33,23 +33,49 @@ describe('title and thumbnail wording is shared everywhere it matters', () => {
     expect(CHAT_SYSTEM_PROMPT).not.toMatch(/End with a question or consequence/);
   });
 
-  it('the chat thumbnail block and the studio package ask for text that names the incident', () => {
+  it('the chat thumbnail block and the studio package carry the thumbnail text rule', () => {
     expect(THUMBNAIL_MARKDOWN).toContain(THUMBNAIL_HEADLINE_RULE);
-    expect(THUMBNAIL_MARKDOWN).toMatch(/Names the incident/);
     expect(PACKAGE_PROMPT).toContain(TITLE_CLARITY_RULE);
     expect(PACKAGE_PROMPT).toContain(THUMBNAIL_HEADLINE_RULE);
   });
 
-  it('the Bold block no longer bans naming the incident', () => {
-    expect(CREATIVE_CONTRACT).not.toMatch(/no topic labels/);
-    expect(CREATIVE_CONTRACT).not.toMatch(/adding something the title does not say/);
-    expect(CREATIVE_CONTRACT).toMatch(/three full lines, about 9-14 words in all/);
-    expect(CREATIVE_CONTRACT).toMatch(/holding back ONE thing/);
-    expect(THUMBNAIL_HEADLINE_RULE).toMatch(/CURIOSITY RULE/);
-    expect(THUMBNAIL_HEADLINE_RULE).toMatch(/never states the outcome/);
-    expect(THUMBNAIL_HEADLINE_RULE).toContain('keep all three lines');
-    expect(THUMBNAIL_HEADLINE_RULE).toContain("LIL DURK / OFFERS PUBLISHING FOR BAIL / MOM'S HOME AT STAKE");
-    expect(CREATIVE_CONTRACT).toMatch(/host photo is fixed/);
+  /** The prompts of a THUMBNAIL_LOOK, loaded fresh. */
+  const withLook = (look: 'classic' | 'short') => {
+    const saved = process.env.THUMBNAIL_LOOK;
+    process.env.THUMBNAIL_LOOK = look;
+    let out: any;
+    jest.isolateModules(() => {
+      out = { ...require('./studio.prompts'), ...require('../../openai/prompts/title-rules') };
+    });
+    if (saved === undefined) delete process.env.THUMBNAIL_LOOK;
+    else process.env.THUMBNAIL_LOOK = saved;
+    return out;
+  };
+
+  it('classic look: three lines that name the incident, as before Dec 11 2026', () => {
+    const p = withLook('classic');
+    expect(p.THUMBNAIL_MARKDOWN).toMatch(/Names the incident/);
+    expect(p.CREATIVE_CONTRACT).not.toMatch(/no topic labels/);
+    expect(p.CREATIVE_CONTRACT).not.toMatch(/adding something the title does not say/);
+    expect(p.CREATIVE_CONTRACT).toMatch(/three full lines, about 9-14 words in all/);
+    expect(p.CREATIVE_CONTRACT).toMatch(/holding back ONE thing/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toMatch(/CURIOSITY RULE/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toMatch(/never states the outcome/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toContain('keep all three lines');
+    expect(p.THUMBNAIL_HEADLINE_RULE).toContain("LIL DURK / OFFERS PUBLISHING FOR BAIL / MOM'S HOME AT STAKE");
+    expect(p.CREATIVE_CONTRACT).toMatch(/host photo is fixed/);
+  });
+
+  it('short look: 2-5 words, the name on a tag, curiosity kept, stock questions banned', () => {
+    const p = withLook('short');
+    expect(p.CREATIVE_CONTRACT).not.toMatch(/three full lines|9-14 words/);
+    expect(p.CREATIVE_CONTRACT).toMatch(/holding back ONE thing/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toMatch(/2 to 5 words/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toMatch(/CURIOSITY RULE/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toMatch(/never state the outcome/);
+    expect(p.THUMBNAIL_HEADLINE_RULE).toContain('WHAT HAPPENS NEXT?');
+    expect(p.THUMBNAIL_MARKDOWN).toContain('- Name tag:');
+    expect(p.THUMBNAIL_MARKDOWN).toContain(p.THUMBNAIL_HEADLINE_RULE);
   });
 
   it('the script prompt keeps its own instructions', () => {

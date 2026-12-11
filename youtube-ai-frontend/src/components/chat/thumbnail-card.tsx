@@ -24,6 +24,9 @@ interface ThumbnailCardProps {
     logoPosition?: 'top-left' | 'top-right' | 'none'
     aspectRatio?: '16:9' | '9:16'
     createdAt?: string
+    /** 'short' = the new look (Dec 11 2026): its LIVE badge can be switched on and off. */
+    look?: string
+    live?: boolean
   }>
   /** Auto-fire the concept and style generations in parallel on mount
    *  (set by the package skill at high routing confidence). */
@@ -110,7 +113,7 @@ export function ThumbnailCard({
   const [aspectChoice, setAspectChoice] = useState<'auto' | '16:9' | '9:16'>('auto')
   const selectedAspectRatio: '16:9' | '9:16' = aspectChoice === '9:16' ? '9:16' : '16:9'
   const [generatedImages, setGeneratedImages] = useState<
-    Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16'; textOverlay?: string; notes?: string[] }>
+    Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16'; textOverlay?: string; notes?: string[]; id?: string; look?: string; live?: boolean }>
   >({})
   const slots = useMemo(() => withStyleSlots(thumbnails, aspectChoice === '9:16'), [thumbnails, aspectChoice])
   // why a style was not drawn (for example a vertical request)
@@ -127,7 +130,7 @@ export function ThumbnailCard({
   // Hydrate generated images strictly from this message's metadata images
   useEffect(() => {
     if (messageImages && slots) {
-      const restored: Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16'; textOverlay?: string; notes?: string[] }> = {}
+      const restored: Record<number, { url: string; cleanBackgroundUrl?: string; selectedHostImage?: string; logoPosition?: 'top-left' | 'top-right' | 'none'; aspectRatio?: '16:9' | '9:16'; textOverlay?: string; notes?: string[]; id?: string; look?: string; live?: boolean }> = {}
       // Oldest first so the newest image for a concept wins; match the concept slot
       // before falling back to headline text, so an older image with the same headline
       // never replaces a newer one.
@@ -151,6 +154,9 @@ export function ThumbnailCard({
             aspectRatio: img.aspectRatio || '16:9',
             textOverlay: img.textOverlay,
             notes: img.styleId ? img.reviewIssues : undefined,
+            id: img.id,
+            look: img.look,
+            live: img.live,
           }
         }
       }
@@ -226,6 +232,27 @@ export function ThumbnailCard({
       return next
     })
   }, [waitingFromServer, slots])
+
+  // New-look images: the LIVE badge is drawn by the app, so switching it is instant and makes no new AI image.
+  const [liveBusy, setLiveBusy] = useState<number | null>(null)
+  const toggleLive = async (idx: number) => {
+    const img = generatedImages[idx]
+    if (!activeThreadId || !messageId || !img?.id) return
+    setLiveBusy(idx)
+    try {
+      const res = await api.post<{ url: string; live: boolean }>(`/api/threads/${activeThreadId}/thumbnail-live`, {
+        messageId,
+        imageId: img.id,
+        live: !img.live,
+      })
+      setGeneratedImages((prev) => ({ ...prev, [idx]: { ...prev[idx], url: res.url, live: res.live } }))
+      void dispatch(refreshThreadSilent(activeThreadId))
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not change the LIVE badge')
+    } finally {
+      setLiveBusy(null)
+    }
+  }
 
   const handleGenerateImage = async (
     concept: ThumbnailConcept,
@@ -312,6 +339,9 @@ export function ThumbnailCard({
             logoPosition: logo,
             textOverlay: result.image?.textOverlay,
             notes: concept.style ? result.image?.reviewIssues : undefined,
+            id: (result.image as any)?.id,
+            look: (result.image as any)?.look,
+            live: (result.image as any)?.live,
           },
         }))
         await dispatch(selectThread(activeThreadId)).unwrap()
@@ -649,11 +679,29 @@ export function ThumbnailCard({
                 </div>
               )}
 
+              {/* LIVE badge switch (new-look Concept 1 and 2 only) */}
+              {generatedUrl && imgData?.look === 'short' && imgData?.id && messageId && (
+                <button
+                  type="button"
+                  onClick={() => void toggleLive(idx)}
+                  disabled={liveBusy !== null}
+                  aria-pressed={!!imgData.live}
+                  className={`mr-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition disabled:opacity-50 ${
+                    imgData.live
+                      ? 'border-red-500 bg-red-600 text-white hover:bg-red-700'
+                      : 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                  }`}
+                >
+                  {liveBusy === idx ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span className={`w-2 h-2 rounded-full ${imgData.live ? 'bg-white' : 'bg-red-500'}`} />}
+                  {imgData.live ? 'LIVE badge: on' : 'LIVE badge: off'}
+                </button>
+              )}
+
               {/* Edit / Iterate button */}
               {generatedUrl && onEditImage && (
                 <button
                   onClick={() => onEditImage(generatedUrl, cleanUrl, hostImg, currentRatio, concept.style ? imgData?.textOverlay || '' : concept.text, concept.visual, logoPos)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 text-xs font-medium transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 text-xs font-medium transition"
                 >
                   <Wand2 className="w-3.5 h-3.5" /> Edit / Iterate
                 </button>

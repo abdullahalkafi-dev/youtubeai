@@ -22,6 +22,8 @@ export interface ComposeThumbnailOptions {
   aspectRatio?: '16:9' | '9:16';
   width?: number;
   height?: number;
+  /** Short look only: a red LIVE badge in the top corner the logo does not use. The classic look never sets it. */
+  liveBadge?: boolean;
 }
 
 @Injectable()
@@ -147,8 +149,50 @@ export class ThumbnailComposerService {
       }
     }
 
-    // 4. Final Composite & Render Output Buffer
+    // 4. LIVE badge (short look, live videos only), in the top corner the logo does not use
+    if (options.liveBadge) {
+      try {
+        const badge = await this.createLiveBadge(height, isVertical);
+        const margin = Math.round(Math.min(width, height) * 0.035);
+        const logoLeft = logoPos === 'top-left' && !options.excludeLogo;
+        compositeLayers.push({ input: badge.input, top: margin, left: logoLeft ? width - badge.width - margin : margin });
+      } catch (err: any) {
+        this.logger.warn(`Failed to draw the LIVE badge: ${err.message}`);
+      }
+    }
+
+    // 5. Final Composite & Render Output Buffer
     return canvas.composite(compositeLayers).png().toBuffer();
+  }
+
+  /** A red rounded "● LIVE" badge drawn with the bundled font (the container has no system fonts). */
+  async createLiveBadge(canvasHeight: number, isVertical = false): Promise<{ input: Buffer; width: number; height: number }> {
+    const fontfile = path.join(__dirname, '..', 'assets', 'fonts', 'Anton-Regular.ttf');
+    const sourceFont = path.join(process.cwd(), 'src', 'assets', 'fonts', 'Anton-Regular.ttf');
+    const font = fs.existsSync(fontfile) ? fontfile : sourceFont;
+    const size = Math.round(canvasHeight * (isVertical ? 0.03 : 0.056));
+    const glyphs = await sharp({
+      text: { text: '<span foreground="#FFFFFF">LIVE</span>', font: 'Anton ' + size, fontfile: font, rgba: true },
+    })
+      .png()
+      .toBuffer();
+    const meta = await sharp(glyphs).metadata();
+    const gw = meta.width || size * 2;
+    const gh = meta.height || size;
+    const padX = Math.round(gh * 0.55);
+    const padY = Math.round(gh * 0.32);
+    const dot = Math.round(gh * 0.42);
+    const gap = Math.round(gh * 0.3);
+    const w = padX * 2 + dot + gap + gw;
+    const h = padY * 2 + gh;
+    const r = Math.round(h * 0.18);
+    const plate = Buffer.from(
+      `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">` +
+        `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="${r}" ry="${r}" fill="#E50914" stroke="#FFFFFF" stroke-width="${Math.max(2, Math.round(h * 0.05))}"/>` +
+        `<circle cx="${padX + dot / 2}" cy="${h / 2}" r="${dot / 2}" fill="#FFFFFF"/></svg>`,
+    );
+    const input = await sharp(plate).composite([{ input: glyphs, left: padX + dot + gap, top: padY }]).png().toBuffer();
+    return { input, width: w, height: h };
   }
 
   /** Render exact text locally; the scene model never owns the headline. */

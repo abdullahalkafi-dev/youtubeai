@@ -6,6 +6,7 @@ import * as path from 'path';
 import OpenAI from 'openai';
 import { retryWithBackoff } from '../common/utils/retry';
 import { toOpenAiCreditsError } from '../common/errors/openai-credits';
+import { buildShortImagePrompt, readShortVisual } from './prompts/thumbnail-look';
 import {
   buildSeoPrompt,
   buildChatMessages,
@@ -1620,6 +1621,158 @@ ${layout}`;
   }
 
   /**
+   * Short look (THUMBNAIL_LOOK=short, see prompts/thumbnail-look.ts): Concept 1 "the claim" and Concept 2 "the
+   * reaction", made the way the Dec 11 2026 samples were. The subject photos (and for the reaction one host photo,
+   * which the model redraws reacting) go into one image edit; the logo and the LIVE badge are added by the
+   * composer, never drawn by the model. Throws on any failure: the caller then makes the classic image instead.
+   */
+  async generateShortThumbnail(params: {
+    variant: 'claim' | 'reaction';
+    text: string;
+    visual: string;
+    colors?: string;
+    referenceImageUrls: string[];
+    /** host_N.png from the host photos, or a custom host photo. Only used by the reaction. */
+    hostFile?: string;
+    hostBuffer?: Buffer;
+    aspectRatio?: '16:9' | '9:16';
+    logoPosition?: 'top-left' | 'top-right' | 'none';
+    excludeLogo?: boolean;
+    live?: boolean;
+    extra?: string;
+  }): Promise<{ imageUrl: string; cleanBackgroundUrl: string; revisedPrompt: string; nameTag?: string }> {
+    const sharp = require('sharp');
+    const vertical = params.aspectRatio === '9:16';
+    const [width, height] = vertical ? [864, 1536] : [1536, 864];
+    const visual = readShortVisual(params.visual);
+    // The classic clean-up: no painted logos or badges, no drawn "Unique" in the scene text, softer crime words.
+    visual.scene = this.desensitizeImagePrompt(
+      stripHostFromScene(
+        visual.scene.replace(/[^.,;:!?|\n]*\b(?:sticker|badge|logo|watermark)\b[^.,;:!?|\n]*[.,;:!?|]?/gi, ' '),
+      ),
+    );
+    const subjects = (params.referenceImageUrls || []).slice(0, 2);
+    const hostBuffer =
+      params.variant === 'reaction'
+        ? params.hostBuffer || (params.hostFile ? this.readHostPhoto(params.hostFile) : undefined)
+        : undefined;
+    const logoPosition = params.excludeLogo ? 'none' : params.logoPosition || 'top-right';
+    const prompt = buildShortImagePrompt({
+      variant: params.variant,
+      text: params.text,
+      visual,
+      subjectCount: subjects.length,
+      withHost: !!hostBuffer,
+      aspectRatio: params.aspectRatio,
+      logoPosition,
+      live: params.live,
+      colors: params.colors,
+      extra: params.extra,
+    });
+
+    const files: any[] = [];
+    for (const [i, url] of subjects.entries()) {
+      const png = await sharp(await this.loadPhotoBuffer(url)).png().toBuffer();
+      files.push(await OpenAI.toFile(png, `person_${i + 1}.png`, { type: 'image/png' }));
+    }
+    if (hostBuffer) {
+      const png = await sharp(hostBuffer).flatten({ background: '#ffffff' }).png().toBuffer();
+      files.push(await OpenAI.toFile(png, 'host.png', { type: 'image/png' }));
+    }
+
+    const size = vertical ? '864x1536' : '1536x864';
+    let raw: Buffer | undefined;
+    let lastError: any;
+    for (const model of this.modelsToTry) {
+      const quality = this.resolveQuality(model);
+      this.logger.log(
+        `[Thumbnail Short] ${params.variant} with ${model} (${size}, ${quality}), ${subjects.length} subject photo(s)${hostBuffer ? ' + host photo' : ''}${params.live ? ', LIVE' : ''}:\n${prompt}`,
+      );
+      try {
+        const res: any = files.length
+          ? await this.client.images.edit({ model, image: files, prompt, size, quality } as any, { timeout: 600000 })
+          : await this.client.images.generate({ model, prompt, size, quality, n: 1 } as any, { timeout: 600000 });
+        const item = res?.data?.[0];
+        raw = item?.b64_json
+          ? Buffer.from(item.b64_json, 'base64')
+          : item?.url
+            ? await this.composerService.fetchBufferFromUrl(item.url)
+            : undefined;
+        if (raw) break;
+      } catch (error: any) {
+        lastError = error;
+        const creditsError = toOpenAiCreditsError(error);
+        if (creditsError) throw creditsError;
+        // A safety refusal goes back to the caller, whose classic path has the safety fallback.
+        if (this.isSafetyRejection(error)) throw error;
+        this.logger.warn(`[Thumbnail Short] ${model} failed: ${error.message}`);
+      }
+    }
+    if (!raw) throw lastError || new Error('Image provider returned no image');
+
+    const picture: Buffer = await sharp(raw).resize(width, height, { fit: 'cover' }).png().toBuffer();
+    const cleanBackgroundUrl = await this.saveThumbnailBuffer('clean_bg', picture);
+    const imageUrl = await this.composeShortThumbnail({
+      backgroundInput: picture,
+      logoPosition,
+      aspectRatio: params.aspectRatio,
+      live: !!params.live,
+    });
+    return { imageUrl, cleanBackgroundUrl, revisedPrompt: prompt, nameTag: visual.nameTag };
+  }
+
+  /** Logo and LIVE badge over a short-look picture (also used to switch the badge on or off later). */
+  async composeShortThumbnail(params: {
+    backgroundInput: Buffer | string;
+    logoPosition?: 'top-left' | 'top-right' | 'none';
+    aspectRatio?: '16:9' | '9:16';
+    live: boolean;
+  }): Promise<string> {
+    const logoPosition = params.logoPosition || 'top-right';
+    const composed = await this.composerService.composeThumbnail({
+      backgroundInput: params.backgroundInput,
+      excludeHost: true,
+      selectedHostImage: 'none',
+      logoPosition,
+      excludeLogo: logoPosition === 'none',
+      aspectRatio: params.aspectRatio || '16:9',
+      liveBadge: params.live,
+    });
+    return this.saveThumbnailBuffer('composed', composed);
+  }
+
+  /** One of the channel host photos (src/assets/unique_images). */
+  private readHostPhoto(file: string): Buffer | undefined {
+    const name = path.basename(file);
+    for (const dir of [
+      path.join(__dirname, '..', 'assets', 'unique_images'),
+      path.join(process.cwd(), 'dist', 'assets', 'unique_images'),
+      path.join(process.cwd(), 'src', 'assets', 'unique_images'),
+    ]) {
+      const p = path.join(dir, name);
+      if (fs.existsSync(p)) return fs.readFileSync(p);
+    }
+    this.logger.warn(`[Thumbnail Short] host photo ${name} not found`);
+    return undefined;
+  }
+
+  /** Stores a thumbnail in MinIO, or on local disk when MinIO is down. */
+  private async saveThumbnailBuffer(prefix: string, buffer: Buffer): Promise<string> {
+    const filename = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.png`;
+    if (await this.minioService.isAvailable().catch(() => false)) {
+      try {
+        return await this.minioService.uploadThumbnail('system', filename, buffer);
+      } catch (err: any) {
+        this.logger.warn(`MinIO upload failed (${err.message}), saving ${filename} locally`);
+      }
+    }
+    const genDir = path.join(process.cwd(), 'src', 'assets', 'generated');
+    if (!fs.existsSync(genDir)) fs.mkdirSync(genDir, { recursive: true });
+    fs.writeFileSync(path.join(genDir, filename), buffer);
+    return `/api/assets/generated/${filename}`;
+  }
+
+  /**
    * Vision check that the main face in a generated thumbnail is the person in the reference
    * photo (expression, pose and lighting may differ). Returns ok=true when the check itself is
    * unavailable, so a review outage never blocks delivery.
@@ -1627,6 +1780,8 @@ ${layout}`;
   async reviewThumbnailLikeness(params: {
     imageUrl: string;
     referenceUrl: string;
+    /** Short-look reaction: the host is drawn large too, so the subject is one of the faces, not the largest. */
+    anyFace?: boolean;
   }): Promise<{ ok: boolean; issue?: string }> {
     try {
       const toSmall = async (url: string) => {
@@ -1641,8 +1796,9 @@ ${layout}`;
         messages: [
           {
             role: 'user',
-            content:
-              'Image 1 is a reference photo of a real person. Image 2 is a YouTube thumbnail. Is the largest face in image 2 clearly the same person as in image 1? Ignore expression, pose, angle, lighting, clothing and background; compare face shape, nose, eyes, jaw, age, skin tone, hair and facial hair.',
+            content: params.anyFace
+              ? 'Image 1 is a reference photo of a real person. Image 2 is a YouTube thumbnail with two people: an older man in a bucket hat and sunglasses (the channel host) and the person from image 1. Is the other face in image 2 (not the host) clearly the same person as in image 1? Ignore expression, pose, angle, lighting, clothing and background; compare face shape, nose, eyes, jaw, age, skin tone, hair and facial hair.'
+              : 'Image 1 is a reference photo of a real person. Image 2 is a YouTube thumbnail. Is the largest face in image 2 clearly the same person as in image 1? Ignore expression, pose, angle, lighting, clothing and background; compare face shape, nose, eyes, jaw, age, skin tone, hair and facial hair.',
           },
         ],
         systemPromptOverride:
@@ -1679,6 +1835,8 @@ ${layout}`;
     headline: string;
     excludeLogo?: boolean;
     excludeHost?: boolean;
+    /** Small labels that are not part of the headline (short look: the name tag and LIVE badge). */
+    ignoreLabels?: string[];
   }): Promise<{ ok: boolean; issues: string[]; seen?: string }> {
     try {
       const raw = await this.composerService.fetchBufferFromUrl(params.imageUrl);
@@ -1694,6 +1852,9 @@ ${layout}`;
               'Read the large headline text in this YouTube thumbnail exactly as rendered, letter by letter. ' +
               (params.excludeLogo ? '' : 'There is a brand emblem in a top corner. ') +
               (params.excludeHost ? '' : 'There is a cut-out photo of the host in the bottom-right corner. ') +
+              (params.ignoreLabels?.length
+                ? `Small labels (${params.ignoreLabels.map((l) => '"' + l + '"').join(', ')}) are not part of the headline: leave them out. `
+                : '') +
               'Say whether any headline letter is covered by, touching or cut off by the emblem or the host photo, or cut off by the image edge.',
           },
         ],
