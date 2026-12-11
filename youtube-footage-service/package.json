@@ -1,0 +1,13 @@
+{
+  "name": "youtube-footage-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Finds, cuts and checks real footage for the client's chat asks (v3 engine + job server)",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "mongodb": "^6.22.0"
+  }
+}

@@ -41,6 +41,7 @@ import { SkillRegistry } from './skills/skill-registry';
 import { TrendsModule } from '../trends/trends.module';
 
 import { FootageIntentService } from './footage-intent.service';
+import { FootageJobsService } from './footage-jobs.service';
 import { ReelContextService } from './reel-context.service';
 import { IntentClassifierService } from './intent-classifier.service';
 import { BookMemoryService } from './book-memory.service';
@@ -83,6 +84,7 @@ import { ThumbnailAutoService } from './thumbnail-auto.service';
     ReelContextService,
     SkillRegistry,
     FootageIntentService,
+    FootageJobsService,
     IntentClassifierService,
     BookMemoryService,
     DictationService,

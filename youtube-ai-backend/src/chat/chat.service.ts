@@ -99,6 +99,7 @@ import {
   wantsDualScript,
 } from './dual-script';
 import { FootageIntentService } from './footage-intent.service';
+import { FootageJobsService } from './footage-jobs.service';
 import { matchUploadedPhoto, recentChatUploads, uploadNamesOtherPerson } from './thumbnail-uploads';
 import {
   asksToMakeImage,
@@ -158,6 +159,8 @@ export class ChatService {
     private readonly creatorPreferencesModel: Model<any>,
     @Optional()
     private readonly bookMemory?: BookMemoryService,
+    @Optional()
+    private readonly footageJobs?: FootageJobsService,
   ) {
     this.modelName = this.configService.get<string>(
       'OPENAI_MODEL',
@@ -818,6 +821,7 @@ export class ChatService {
     imageJobs?: Record<string, any>;
     code?: string;
     finalContent?: string;
+    footageJob?: { id: string };
   }> {
     const thread = await this.threadModel.findById(threadId);
     if (!thread) throw new NotFoundException(`Thread ${threadId} not found`);
@@ -1104,7 +1108,7 @@ export class ChatService {
     // Footage pack: local market pack preferred; marketless topic pack otherwise.
     if (redoScript || bulletsOnly) needsResearch = false;
     const recentThreadText = this.buildRecentThreadText(updatedThread.messages);
-    const footagePack = redoScript || bulletsOnly ? null : await this.loadFootagePack(
+    const loadedPack = redoScript || bulletsOnly ? null : await this.loadFootagePack(
       channel,
       dto.content,
       resolvedSkill,
@@ -1115,11 +1119,30 @@ export class ChatService {
         .filter(Boolean),
       intentResult.footage === true,
     );
+
+    // Real clips: a footage ask also starts a footage-service job (find, download, cut, check). It runs for minutes;
+    // the reply carries its id and the chat page shows the clips under this reply when they are ready.
+    const footageJob =
+      intentResult.footage === true && !redoScript && !bulletsOnly && this.footageJobs
+        ? await this.footageJobs.start({
+            ask: dto.content,
+            context: recentThreadText,
+            channelId: String(updatedThread.channelId),
+            threadId: String(threadId),
+          })
+        : null;
+    // With a clips job running, an empty quick pack would only say "nothing found" next to a card that is still searching.
+    const footagePack =
+      footageJob && loadedPack && !loadedPack.clips?.length && !loadedPack.brollClips?.length ? null : loadedPack;
     if (footagePack) {
       this.logger.log(
         `Thread ${threadId}: Footage pack loaded (${footagePack.kind || 'local'}, ${footagePack.clips.length} clips)`,
       );
       dynamicContext += `\n\n${this.localNewsService.formatPack(footagePack)}`;
+    }
+    if (footageJob) {
+      dynamicContext +=
+        '\n\nREAL CLIPS: the app is now finding, downloading, cutting and checking real clips for this ask. They appear under this reply by themselves in about 5 to 25 minutes, even if he leaves the chat. That search is still running, so never say nothing was found or that you could not find or verify clips. Answer what you can, then end with one short plain line that the clips are on the way. Do not invent clips, timestamps or links.';
     }
 
     // Build conversation history (last N messages)
@@ -1416,7 +1439,8 @@ export class ChatService {
       if (packBlock) {
         fullContent = this.insertFootagePackBlock(fullContent, packBlock);
         packInserted = true;
-        yield { type: 'chunk', content: packBlock };
+        // the saved text puts a blank line before the block; the live view needs the same, or the heading sticks to the last line
+        yield { type: 'chunk', content: `\n\n${packBlock}` };
       }
       packInserted = true;
       // Inserted after the footage block so no heading match can ever land inside it, and placed
@@ -1481,6 +1505,8 @@ export class ChatService {
               ...(fullContent.includes(BULLET_SCRIPT_START) ? { dualScript: true } : {}),
               // Book moments used, so the next script in this chat can pick different ones.
               ...(ragSink.bookChunkIds?.length ? { bookChunkIds: ragSink.bookChunkIds } : {}),
+              // The footage-service job cutting real clips for this ask (shown under the reply).
+              ...(footageJob ? { footageJob } : {}),
             },
             createdAt: new Date(),
           };
@@ -1574,6 +1600,7 @@ export class ChatService {
         category: resolvedSkill,
         // exactly what was saved on the message, so the live view shows the same state as a reload
         ...imageMeta,
+        ...(footageJob ? { footageJob } : {}),
         // The live view streamed the bullet script after the full script's footage and notes; send the
         // saved order so the two script cards sit together exactly as they will after a reload.
         ...(bulletAttempted || rescuedConcepts ? { finalContent: fullContent } : {}),

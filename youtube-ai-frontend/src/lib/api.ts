@@ -631,6 +631,8 @@ class ApiClient {
       finalContent?: string,
       /** Set when the server is making the thumbnails itself. */
       imageJobs?: Record<string, any>,
+      /** Set when the server started cutting real clips for this reply. */
+      footageJob?: { id: string },
     ) => void,
     onError: (error: string) => void,
     signal?: AbortSignal,
@@ -689,7 +691,7 @@ class ApiClient {
               } else if (data.type === 'chunk' && data.content) {
                 onChunk(data.content)
               } else if (data.type === 'done') {
-                onDone(data.messageId, data.usage, data.title, data.category, data.autoImages, undefined, data.finalContent, data.serverImages ? data.imageJobs : undefined)
+                onDone(data.messageId, data.usage, data.title, data.category, data.autoImages, undefined, data.finalContent, data.serverImages ? data.imageJobs : undefined, data.footageJob?.id ? { id: String(data.footageJob.id) } : undefined)
                 streamDone = true
                 break
               } else if (data.type === 'error') {

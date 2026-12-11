@@ -41,6 +41,8 @@ export class Message {
     dualScript?: boolean;
     /** Book memory chunks used for this reply, so the next script can pick different moments. */
     bookChunkIds?: string[];
+    /** Footage-service job cutting real clips for this reply (youtube-footage-service, footage_jobs). */
+    footageJob?: { id: string };
     images?: Array<{
       id: string;
       url: string;

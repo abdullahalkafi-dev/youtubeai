@@ -48,6 +48,8 @@ export interface Message {
     serverImages?: boolean
     imagesPending?: boolean
     imageJobs?: ImageJobs
+    /** Footage-service job cutting real clips for this reply (shown by FootageCard under the message). */
+    footageJob?: { id: string }
     /** Concepts stopped for a missing real-person photo (key concept_1, concept_2...), saved so a reload still says why. */
     waitingPhotos?: Record<string, { name: string; role: string }[]>
     runId?: string

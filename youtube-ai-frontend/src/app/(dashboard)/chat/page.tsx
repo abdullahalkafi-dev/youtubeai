@@ -25,6 +25,7 @@ import { showApiErrorToast } from '@/lib/error-handler'
 import api, { formatAssetUrl } from '@/lib/api'
 import { MessageRenderer } from '@/components/chat/message-renderer'
 import { MessageActions } from '@/components/chat/message-actions'
+import { FootageCard } from '@/components/chat/footage-card'
 import { EmptyState } from '@/components/chat/empty-state'
 import { CategorySelector } from '@/components/chat/category-selector'
 import { VoiceWaveform } from '@/components/chat/voice-waveform'
@@ -831,12 +832,12 @@ export default function ChatPage() {
         streamPrompt,
         selectedSkill || undefined,
         (chunk) => { fullContent += chunk; dispatch(appendStreamChunk(chunk)) },
-        (messageId, usage, updatedTitle, streamCategory, autoImages, runId, finalContent, imageJobs) => {
+        (messageId, usage, updatedTitle, streamCategory, autoImages, runId, finalContent, imageJobs, footageJob) => {
           streamCompleted = true
           // A reply that just streamed in this session: its thumbnail card opens the gallery and shows progress.
           if (autoImages && !runId && messageId) setFreshAutoMessageId(messageId)
           // A two-script reply sends its saved text, so the two script cards sit together right away.
-          dispatch(finalizeStreamedMessage({ content: finalContent || fullContent, messageId, category: streamCategory || currentSkill, title: updatedTitle, autoImages, runId, imageJobs }))
+          dispatch(finalizeStreamedMessage({ content: finalContent || fullContent, messageId, category: streamCategory || currentSkill, title: updatedTitle, autoImages, runId, imageJobs, footageJob }))
           if (runId) dispatch(selectThread(threadId))
           if (channelId) {
             dispatch(fetchThreads(channelId))
@@ -1369,6 +1370,8 @@ export default function ChatPage() {
                             videoTitle={activeThread?.videoTitle || activeThread?.title}
                             threadTitle={activeThread?.title}
                           />
+                          {/* Real clips the footage service is cutting (or has cut) for this reply */}
+                          {msg.metadata?.footageJob?.id && <FootageCard jobId={msg.metadata.footageJob.id} />}
                           {/* Skill badge — shows which skill generated this response */}
                           {msg.metadata?.category && (
                             <div className="mt-2 pt-2 border-t border-gray-100 dark:border-gray-800">

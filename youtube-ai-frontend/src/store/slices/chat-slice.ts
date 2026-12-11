@@ -147,7 +147,7 @@ const chatSlice = createSlice({
         }
       }
     },
-    finalizeStreamedMessage(state, action: PayloadAction<{ content: string; messageId?: string; category?: string; title?: string; autoImages?: boolean; runId?: string; imageJobs?: ImageJobs }>) {
+    finalizeStreamedMessage(state, action: PayloadAction<{ content: string; messageId?: string; category?: string; title?: string; autoImages?: boolean; runId?: string; imageJobs?: ImageJobs; footageJob?: { id: string } }>) {
       if (state.activeThread) {
         state.activeThread.messages.push({
           id: action.payload.messageId || `streamed_${Date.now()}`,
@@ -160,6 +160,7 @@ const chatSlice = createSlice({
             ...(action.payload.autoImages ? { autoImages: true } : {}),
             ...(action.payload.imageJobs ? { serverImages: true, imagesPending: true, imageJobs: action.payload.imageJobs } : {}),
             ...(action.payload.runId ? { runId: action.payload.runId, executionVersion: 1 } : {}),
+            ...(action.payload.footageJob ? { footageJob: action.payload.footageJob } : {}),
           },
         })
         if (action.payload.title && action.payload.title !== 'New Thread') {

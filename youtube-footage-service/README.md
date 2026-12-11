@@ -1,0 +1,64 @@
+# Footage service
+
+Finds, downloads, cuts and checks real footage for the client's chat asks. When the chat router marks an ask as a
+footage ask, the backend queues a job here; the clips show up under the chat reply a few minutes later (the client can
+leave the chat).
+
+The engine is the footage lab's v3 (`src/v3`, tested Dec 10-11, see `youtube-footage-lab-v2/docs/18-v3-live-test-dec11.md`).
+`src/server.mjs` adds the queue, the client view, signed file links and cleanup.
+
+## Ask types (decided by the engine from his words and the chat)
+
+| type | what he gets | typical cost |
+|---|---|---|
+| words | clips of the people themselves saying it, grouped by the story's milestones | 60-80 credits, ~25 min |
+| news | TV station reports, newest first, plus an honest line when no station covered the latest step | 25-35 credits, 3-8 min |
+| broll | background shots of a person + one silent loop (about 3 min) | 20-25 credits, 10-15 min |
+| visuals | background shots of a place or thing + one silent loop | 20-25 credits, 10-15 min |
+| original | ranked links to the original upload of a pasted video | 4 credits, under 1 min |
+
+Credits are TranscriptAPI credits (1 per search or transcript). Transcripts are kept forever in Mongo
+`youtube_ai.footage_transcripts`, so each video's transcript is paid once. Searches are never reused (news changes hourly).
+Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
+
+## API (nginx: `/api/footage/` -> 127.0.0.1:5005)
+
+- `POST /api/footage/internal/jobs` (header `x-footage-key`; backend only): `{ask, context, channelId, threadId}` -> `{jobId}`.
+  The same ask in the same chat within 3 minutes returns the same job. Daily cap: `FOOTAGE_DAILY_JOBS`.
+- `GET /api/footage/jobs/:id` (main app login; channel owner or admin): `working` (+ step text), `done` (clips) or `empty`.
+- `GET /api/footage/files/:id/<clips/x.mp4|clips/x_f1.jpg|loop/loop.mp4>?k=...[&dl=1]`: files, signed per job (video tags
+  cannot send a login). Range requests work.
+- `GET /api/footage/health`
+
+## Where things are
+
+- Queue and results: Mongo `youtube_ai.footage_jobs` (`status` queued/running/done/stopped/failed, `result`, `cost`,
+  `error` and `stopped` for the developer only).
+- Job folders: `/opt/footage-service/runs/v3/jobs/<id>/` (`events.log`, `run.out`, `calls.jsonl` = every paid call,
+  step JSONs, `clips/`, `loop/`).
+- Downloaded videos: `/opt/footage-service/work/cache/v_<id>/` (deleted after 3 days). Face reference photos:
+  `/opt/footage-service/fixtures/refs/<person>/` + `work/refs.json`. The service's own cookies: `work/cookies.txt`
+  (optional; never the reel service's).
+- Secrets: `youtube-footage-service/.env.prod` on the server (not in git; master copy `/opt/footage-service/env.prod`):
+  `TRANSCRIPT_API_KEY`, `OPENROUTER_API_KEY`, `JWT_SECRET` (same as the main app), `FOOTAGE_INTERNAL_KEY` (same value in
+  the backend's `.env.prod`).
+
+## Switches
+
+- `FOOTAGE_ENABLED=false` (service): no new jobs; the chat replies as before without the clips card.
+- `FOOTAGE_JOBS=off` (backend): the chat never asks for clips.
+- `FOOTAGE_CONCURRENCY` (2), `FOOTAGE_DAILY_JOBS` (40), `FOOTAGE_KEEP_DAYS` (30: clip files, the links stay),
+  `FOOTAGE_SOURCE_DAYS` (3: downloaded videos), `FOOTAGE_STALE_HOURS` (6), per-job caps `CAP_CREDITS` (160),
+  `CAP_USD` (0.4), `CAP_MINUTES` (90), `CAP_DOWNLOADS` (25).
+
+## Operate
+
+```
+docker compose -f docker-compose.footage.yml up -d --build          # deploy / update (separate from deploy.sh)
+docker compose -f docker-compose.footage.yml logs -f --tail=200 footage
+docker exec youtubeai-mongodb-1 mongosh youtube_ai --quiet --eval 'db.footage_jobs.find({},{ask:0,context:0,result:0}).sort({createdAt:-1}).limit(10)'
+```
+
+A restart resumes interrupted jobs from their last finished step. A job that exits with an error is tried once more.
+Out of TranscriptAPI credits shows as `stopped` with `credits_out` in the job document; the client only sees
+"No usable clips were found for this one."

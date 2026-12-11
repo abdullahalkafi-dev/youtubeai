@@ -8,7 +8,7 @@ try {
 }
 
 const DEFAULT_MONGO_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/youtube_ai';
-const DEFAULT_TRANSCRIPT_API_KEY = process.env.TRANSCRIPT_API_KEY || 'sk_PRPhLwEm-wfc9mN92KUP_1tcTcZeGZmI3gzPDxU-LKI';
+// The key comes from env only (TRANSCRIPT_API_KEY); no key = TranscriptAPI is skipped.
 const TRANSCRIPT_API_BASE_URL = 'https://transcriptapi.com/api/v2/youtube';
 const DELAY_BETWEEN_REQUESTS_MS = 2000; // 30 requests per minute (polite pacing)
 
@@ -163,7 +163,8 @@ async function runMigration() {
   }
 
   const mongoUri = process.env.MONGODB_URI || DEFAULT_MONGO_URI;
-  const apiKey = process.env.TRANSCRIPT_API_KEY || DEFAULT_TRANSCRIPT_API_KEY;
+  const apiKey = process.env.TRANSCRIPT_API_KEY || '';
+  if (!apiKey) throw new Error('TRANSCRIPT_API_KEY is not set');
 
   console.log(`\n===============================================================`);
   console.log(`🚀 STARTING TRANSCRIPT MIGRATION VIA TRANSCRIPTAPI.COM`);

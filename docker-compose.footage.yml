@@ -1,0 +1,56 @@
+# Footage service (real clips for the client's chat asks). Isolated stack like the podcast service.
+#
+# Separate compose PROJECT ("youtubeai-footage"): the main deploy (deploy.sh), the reel deploy and the podcast deploy never
+# rebuild, restart or remove these containers. It joins the main network only for Mongo (footage_jobs, footage_transcripts,
+# users/channels read for login checks); the backend reaches it at http://footage:5005.
+# Data lives on the host in /opt/footage-service (runs = jobs and clips, work = downloaded videos + cookies + face refs).
+#
+#   Deploy / update:  docker compose -f docker-compose.footage.yml up -d --build
+#   Logs:             docker compose -f docker-compose.footage.yml logs -f --tail=200 footage
+#   Kill switch:      FOOTAGE_ENABLED=false in youtube-footage-service/.env.prod, then `up -d` (or FOOTAGE_JOBS=off in the backend)
+#   Stop entirely:    docker compose -f docker-compose.footage.yml down        (keeps all data)
+name: youtubeai-footage
+
+services:
+  footage-pot:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    init: true
+    mem_limit: 384m
+    cpus: 0.3
+    restart: always
+    networks:
+      - youtubeai
+
+  footage:
+    build: ./youtube-footage-service
+    image: youtubeai-footage:latest
+    depends_on: [footage-pot]
+    env_file:
+      - ./youtube-footage-service/.env.prod
+    ports:
+      - '127.0.0.1:5005:5005'
+    volumes:
+      - /opt/footage-service/runs:/lab/runs
+      - /opt/footage-service/work:/lab/work
+      - /opt/footage-service/fixtures:/lab/fixtures:ro
+    # Video work (downloads, ffmpeg cuts, face scans) is heavy: capped and lowest CPU priority so the live reel worker and
+    # the main app always win (box: 4 vCPU / 16 GB).
+    cpus: 2
+    cpu_shares: 128
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 512
+    stop_grace_period: 10s
+    restart: always
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:5005/api/footage/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - youtubeai
+
+networks:
+  youtubeai:
+    external: true
+    name: youtubeai_default
