@@ -347,11 +347,12 @@ function sendFile(req, res, file, name, download) {
 }
 
 const keyOf = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/ /g, '_');
-// the People page: one ready-made ask per tab (the words are what he would say himself)
+// the People page: one ready-made ask per tab. The words are what he would say himself and are lab-tested (Dec 12): a stricter
+// background ask ("arriving and leaving court, newest first") made the judge reject most shots (0-1 best matches instead of 10).
 const TABS = {
-  news: { label: 'Latest news', type: 'news', ask: (n) => `Latest news reports about ${n}. Newest first.` },
-  talking: { label: 'Talking', type: 'words', ask: (n) => `${n} talking in their own words: interviews, podcasts, statements, and their songs or freestyles.` },
-  background: { label: 'Background', type: 'broll', ask: (n) => `Background footage of ${n}: arriving, leaving, walking, in public, in court. Short clean shots to play behind me.` },
+  news: { label: 'Latest news', type: 'news', ask: (n) => `Give me the news reports on ${n}. The latest first.` },
+  talking: { label: 'Talking', type: 'words', ask: (n) => `Clips of ${n} talking in their own words: interviews, podcasts and statements.` },
+  background: { label: 'Background', type: 'broll', ask: (n) => `I need background footage of ${n}. Clips of them in court, walking in, and anything from their life before. Short clean shots to play behind me.` },
   court: { label: 'Court & police', type: 'news', ask: (n) => `Court, police and jail video about ${n}: the arrest, court hearings, bodycam and surveillance footage. Not commentary.` },
 };
 const PHOTO_LIMIT = 8;

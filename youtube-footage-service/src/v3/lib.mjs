@@ -297,10 +297,11 @@ export async function captions(L, videoId, stage = 'captions') {
 
 export function sh(cmd, args, { timeoutMs = 30 * 60_000 } = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args);
+    // own process group: on a timeout the children (yt-dlp starts ffmpeg) are killed too, not left running
+    const p = spawn(cmd, args, { detached: true });
     let out = '', err = '';
     p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
-    const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(`timeout ${cmd}`)); }, timeoutMs);
+    const timer = setTimeout(() => { try { process.kill(-p.pid, 'SIGKILL'); } catch { p.kill('SIGKILL'); } reject(new Error(`timeout ${cmd}`)); }, timeoutMs);
     p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve({ out, err }) : reject(new Error(`${cmd} exit ${code}: ${err.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 400)}`)); });
   });
 }

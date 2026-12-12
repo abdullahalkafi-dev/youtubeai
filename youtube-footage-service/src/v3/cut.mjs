@@ -26,7 +26,7 @@ export async function ensureVideo(job, videoId, { headSec = 0, totalSec = 0 } = 
   const t = Date.now();
   // cookies are optional (the service's own file, never the reel service's); PO tokens come from the service's own pot sidecar
   await sh('yt-dlp', [...(fs.existsSync(CFG.cookies) ? ['--cookies', CFG.cookies] : []), '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--retries', '3', ...(head ? ['--download-sections', `*0-${headSec}`] : []),
-    '-f', 'bv*[height<=720][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b', '--merge-output-format', 'mp4', '-o', src, `https://www.youtube.com/watch?v=${videoId}`], { timeoutMs: 40 * 60_000 });
+    '-f', 'bv*[height<=720][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b', '--merge-output-format', 'mp4', '-o', src, `https://www.youtube.com/watch?v=${videoId}`], { timeoutMs: head ? 5 * 60_000 : 40 * 60_000 }); // a head section that stalls is given up on after 5 min (the scan carries on without that video)
   job.L.add({ stage: 'download', kind: 'download', seconds: (Date.now() - t) / 1000 });
   return src;
 }
