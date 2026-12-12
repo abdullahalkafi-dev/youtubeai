@@ -11,6 +11,7 @@ import { askJson, tapi, captions, pool, mkdir, readJson, writeJson, Stop, norm, 
 
 const HOST = 'a YouTube commentary host who covers criminal cases, prison and rap stories. He talks live over background footage and needs real clips';
 const OWN_CHANNEL = /unique mecca/i;
+const SAFE_WORDS = /\b(safe|monetiz\w*|demonetiz\w*|advertiser\w*|family[- ]friendly|no violence|non[- ]?violent|nothing graphic|not graphic|avoid\w* (the )?(violen|graphic|gore|drug)|without (the )?(violen|graphic|gore|drugs?))/i;
 const CASES = mkdir('/lab/runs/v3/cases');
 
 // per type: stop limits (videos after scout / after lane searches / on the final list), lanes and their slots, what to build
@@ -295,7 +296,8 @@ Return JSON {"missing":[{"want":"id","queries":["..."]}]}`,
   if (P.caseFile && mainKeys.length) writeJson(path.join(CASES, priorFile || `${mainKeys.join('_')}.json`), { ...caseFile, mainKeys, updated: today, facts: known.slice(-80), channelIds: [...new Set([...matchedChannels, ...(prior?.channelIds || [])])], readIds: [...new Set([...savedIds, ...readList.map((v) => v.videoId)])], videos: [...pool.values()].filter((v) => !v.drop).map(({ s, drop, via, rank, ...v }) => v).slice(0, 200) });
 
   return {
-    type, recency: parse.recency, safeOnly: !!parse.safe_only, loopSeconds: Number(parse.loop_seconds) || 0, clipCount: Number(parse.clip_count) || 0, subject,
+    // "safe footage only" rejects clips, so it needs his own safety words (Dec 12: the model switched it on for a Diddy ask that never said so)
+    type, recency: parse.recency, safeOnly: !!parse.safe_only && SAFE_WORDS.test(ask), loopSeconds: Number(parse.loop_seconds) || 0, clipCount: Number(parse.clip_count) || 0, subject,
     parse, confirm, plan: { chosen_event: plan.chosen_event, line_for_client: plan.line_for_client, wants: plan.wants, trusted_channels: plan.trusted_channels, unrelated_traps: plan.unrelated_traps },
     case: caseFile, reusedCase: priorFile, newsRead, queries: queries.map(({ key, ...q }) => q), readList, coverage, all: [...pool.values()].map(slim),
     funnel: { type, searches: stats.searches, failedSearches: stats.failed, found: pool.size, read: readList.length, dropped: sel.dropped, milestones: coverage.length, milestonesWithVideo: coverage.filter((c) => c.videos).length },

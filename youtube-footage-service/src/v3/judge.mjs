@@ -7,6 +7,12 @@
 //  visuals - no person needed; the thing must be shown; talking heads are hard faults
 // text_covers_face is now a hard fault only for broll (for talking clips it costs a point of picture, not the clip).
 // "Violence/drugs YouTube would flag" rejects only when he asked for safe footage; otherwise it is shown as a tag.
+// Dec 12 (audit doc 20):
+//  - broll: a STRONG shot needs identity proof (face match, or a name on screen / in the words). A shot that only matches the
+//    video's title is a MAYBE tagged "identity from the title", not a Best match.
+//  - harmonize(): clips of one video are judged the same way (a "person unsure" reject next to a confirmed clip of the same video becomes a MAYBE).
+//  - violence_or_abuse is a new problem tag; sensitive clips are tagged for the client and kept out of the loop.
+//  - coverage(): one cheap call says in plain words what he asked for that no clip shows (page note).
 import fs from 'node:fs';
 import path from 'node:path';
 import { askJson, pool } from './lib.mjs';
@@ -16,7 +22,7 @@ const HARD_BY_TYPE = { words: [], news: [], broll: ['text_covers_face', 'host_ta
 
 export function verdict(c, j, type = 'words', safeOnly = false, recency = 'any') {
   const reasons = [];
-  const hard = [...HARD_ALL, ...(HARD_BY_TYPE[type] || []), ...(safeOnly ? ['graphic_violence_or_drugs'] : [])];
+  const hard = [...HARD_ALL, ...(HARD_BY_TYPE[type] || []), ...(safeOnly ? ['graphic_violence_or_drugs', 'violence_or_abuse'] : [])];
   const facePeople = c.face ? Object.values(c.face) : [];
   const faceShown = facePeople.length ? Math.max(...facePeople) >= 0.3 : null;
   const music = c.lane === 'music' || c.speaker_is === 'song';
@@ -30,6 +36,8 @@ export function verdict(c, j, type = 'words', safeOnly = false, recency = 'any')
   if ((type === 'broll' || type === 'visuals') && (c.frozen || 0) >= 0.7) reasons.push('frozen picture');
   if (reasons.length) return { final: 'REJECT', reasons };
   const onScreen = j.person_on_screen === 'yes' || faceShown === true;
+  // how do we know it is him? face match > a name on screen or in the words > only the video's title says so
+  const identity = type !== 'broll' ? null : faceShown === true ? 'face' : !onScreen ? null : j.identity_basis === 'caption' ? 'caption' : 'title';
   const pic = j.picture - ((j.problems || []).includes('text_covers_face') ? 1 : 0);
   // frozen picture is measured in code (ffmpeg freezedetect in the cut step); the model missed a 9 s frozen mugshot (audit Dec 11)
   const frozen = (c.frozen || 0) >= 0.7;
@@ -50,14 +58,41 @@ export function verdict(c, j, type = 'words', safeOnly = false, recency = 'any')
   } else if (type === 'broll') {
     keep = j.fits_request >= 6 && pic >= 5 && onScreen && (c.face == null || faceShown === true || j.person_on_screen === 'yes');
     if (!onScreen) reasons.push('person not clearly on screen');
+    if (keep && identity === 'title') { keep = false; reasons.push('identity from the video title only'); }
   } else {
     keep = j.fits_request >= 6 && pic >= 5;
   }
-  if (keep && !frozen && !oldChapter) return { final: 'KEEP', reasons: [] };
+  if (keep && !frozen && !oldChapter) return { final: 'KEEP', reasons: [], identity };
   if (j.standalone < 6 && (type === 'words' || type === 'news')) reasons.push('needs context');
   if (j.fits_request < (type === 'words' ? 7 : 6)) reasons.push('partial fit');
   if (pic < 5) reasons.push('picture only fair');
-  return { final: 'MAYBE', reasons };
+  return { final: 'MAYBE', reasons, identity };
+}
+
+/** Clips of one video are judged alike: a reject only because "person unsure" next to a clip of the same video that shows him becomes a MAYBE. */
+export function harmonize(clips, type) {
+  if (type !== 'broll') return 0;
+  const shows = new Set(clips.filter((c) => c.judge?.person_on_screen === 'yes' && c.final !== 'REJECT').map((c) => c.videoId));
+  let n = 0;
+  for (const c of clips) {
+    const j = c.judge || {};
+    if (c.final !== 'REJECT' || !shows.has(c.videoId)) continue;
+    if (!(c.reasons?.length === 1 && c.reasons[0] === 'person not on screen' && j.person_on_screen === 'unsure' && j.fits_request >= 6 && j.picture >= 5)) continue;
+    c.final = 'MAYBE'; c.identity = 'title'; c.reasons = ['same video as clips that show him; identity from the title only']; n++;
+  }
+  return n;
+}
+
+/** What he asked for that no usable clip shows, in plain words for the client (one cheap call). */
+async function coverage(job, research, clips, type) {
+  const shown = clips.filter((c) => c.final !== 'REJECT');
+  const lines = shown.map((c) => `- ${c.final}: "${c.title}" (${c.channel}) ${c.judge?.reason || ''}`).join('\n') || '(no usable clip)';
+  try {
+    const r = await askJson(job.L, { stage: 'coverage', effort: 'low', maxTokens: 900,
+      system: 'You help a YouTube commentary host. Compare what he asked for with the clips we found. List only the things he asked for that NO clip shows. Each item at most 12 words, plain words, no jargon, no mention of scores or face checks. Do not invent requests. Return JSON {"missing":[]} (empty when everything he asked for is covered).',
+      user: `HIS REQUEST: ${job.ask}\nWHAT HE WANTS TO SEE: ${research.parse?.footage_wanted || research.subject || ''}\nCLIPS FOUND:\n${lines.slice(0, 5000)}` });
+    return (Array.isArray(r?.missing) ? r.missing : []).map((x) => String(x).slice(0, 120)).slice(0, 3);
+  } catch (e) { job.warn('coverage check failed: ' + e.message.slice(0, 80)); return []; }
 }
 
 export async function judge(job, cutOut, research) {
@@ -78,8 +113,10 @@ Answer these questions only:
 - person_on_screen: yes | no | unsure (is a main person visible in most frames; "no" when there is no main person in this story)
 - standalone 0-10: does it make sense on its own
 - picture 0-10: sharpness and framing (5 = usable, 8 = clean)
-- problems: any of reaction_overlay (someone reacting in a box), split_screen, text_covers_face, black_or_still, unrelated_people, big_logo, low_resolution, starts_or_ends_mid_sentence, host_talking_to_camera, still_photo_or_slideshow, ai_avatar_or_cartoon (an animated, cartoon or AI-generated presenter), web_page_or_small_picture (the footage sits in a small box inside a web page, news-site layout, phone screen or graphic frame), graphic_violence_or_drugs
-Return JSON {"fits_request":0,"who_is_talking":"...","person_on_screen":"...","standalone":0,"picture":0,"problems":[],"reason":"<=25 words"}`;
+- identity_basis: caption (an on-screen name, caption or chyron, or the spoken words, name the person in THIS clip) | title (only the video's title says it is him) | none
+- problems: any of reaction_overlay (someone reacting in a box), split_screen, text_covers_face, black_or_still, unrelated_people, big_logo, low_resolution, starts_or_ends_mid_sentence, host_talking_to_camera, still_photo_or_slideshow, ai_avatar_or_cartoon (an animated, cartoon or AI-generated presenter), web_page_or_small_picture (the footage sits in a small box inside a web page, news-site layout, phone screen or graphic frame), graphic_violence_or_drugs, violence_or_abuse (ONLY when the FRAMES themselves show hitting, dragging, a fight, a weapon in use, an injury, a shooting or a dead body. A reporter, caption or document that merely describes charges, an arrest or an allegation does NOT count)
+reason: plain words for the client; do not mention the face check, percentages or scores.
+Return JSON {"fits_request":0,"who_is_talking":"...","person_on_screen":"...","identity_basis":"caption|title|none","standalone":0,"picture":0,"problems":[],"reason":"<=25 words"}`;
   let n = 0;
   const judged = await pool(cutOut.clips, 3, async (c) => {
     const images = c.frames.map((f) => ({ mime: 'image/jpeg', data: fs.readFileSync(path.join(job.dir, f)) }));
@@ -90,7 +127,11 @@ Return JSON {"fits_request":0,"who_is_talking":"...","person_on_screen":"...","s
     return { ...c, judge: j, ...verdict(c, j, type, research.safeOnly, research.recency) };
   });
   const ok = judged.filter((x) => x && !x.error);
+  const upgraded = harmonize(ok, type);
+  if (upgraded) job.log(`harmonized ${upgraded} clip(s): same video as a clip that shows him`);
   const count = (f) => ok.filter((x) => x.final === f).length;
-  job.log(`KEEP ${count('KEEP')} | MAYBE ${count('MAYBE')} | REJECT ${count('REJECT')}`);
-  return { clips: ok, funnel: { judged: ok.length, failed: judged.length - ok.length, keep: count('KEEP'), maybe: count('MAYBE'), reject: count('REJECT') } };
+  job.log(`KEEP ${count('KEEP')} | MAYBE ${count('MAYBE')} | REJECT ${count('REJECT')} | identity from title only ${ok.filter((x) => x.final !== 'REJECT' && x.identity === 'title').length}`);
+  const missing = type === 'news' ? [] : await coverage(job, research, ok, type);
+  if (missing.length) job.log('not found: ' + missing.join(' | '));
+  return { clips: ok, coverage: { missing }, funnel: { judged: ok.length, failed: judged.length - ok.length, keep: count('KEEP'), maybe: count('MAYBE'), reject: count('REJECT'), harmonized: upgraded } };
 }

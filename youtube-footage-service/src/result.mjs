@@ -7,8 +7,17 @@
 // Rejected clips are never shown. File paths are relative to the job folder; the server signs them.
 import fs from 'node:fs';
 import path from 'node:path';
+import { isSensitive } from './v3/sensitive.mjs';
 
 const readJson = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null);
+/** The judge's one-liner for the client, without any face-check or score talk (older jobs mention them). */
+function why(reason) {
+  if (!reason) return null;
+  const parts = String(reason).split(/;|, but | but |, though | though | despite |, although /i).map((x) => x.trim()).filter(Boolean);
+  const clean = parts.filter((x) => !/face[- ]?(check|match)|\d+\s?%|\bscore\b/i.test(x));
+  const out = (clean.length ? clean : []).join('; ');
+  return out ? out.charAt(0).toUpperCase() + out.slice(1).replace(/[.,;]+$/, '') : null;
+}
 const strongFirst = (a, b) => (a.final === b.final ? (b.value || 0) - (a.value || 0) : a.final === 'KEEP' ? -1 : 1);
 
 function clipView(dir, c) {
@@ -27,9 +36,13 @@ function clipView(dir, c) {
     quote: c.quote ? String(c.quote).slice(0, 240) : null,
     speaker: c.quote ? c.speaker || null : null,
     what: c.quote ? null : c.what || null,
+    why: c.quote ? null : why(c.judge?.reason),
     strength: c.final === 'KEEP' ? 'strong' : 'maybe',
+    /** broll only: how we know it is him: face = face match, caption = name on screen / in the words, title = only the video's title says so */
+    identity: c.identity || null,
+    logo: (c.judge?.problems || []).includes('big_logo'),
     copies: c.copies?.length || 0,
-    sensitive: (c.judge?.problems || []).includes('graphic_violence_or_drugs'),
+    sensitive: isSensitive(c),
   };
 }
 
@@ -61,6 +74,16 @@ export function buildResult(dir) {
     const f = lp.funnel || {};
     out.loop = { file: lp.file, seconds: Math.round(f.seconds || 0), shots: f.shots || 0, videos: f.videos || 0, target: f.target || 0, short: !!(f.target && f.seconds < f.target * 0.8) };
   }
+
+  // honest notes (never ops talk): what is missing, what is uncertain
+  const notes = [];
+  if (out.loop?.short) notes.push(`The background loop is ${out.loop.seconds} seconds, not the ${out.loop.target} you asked for: this is all the usable footage we found.`);
+  const missing = (judged.coverage?.missing || []).filter(Boolean);
+  if (missing.length) notes.push(`Not found: ${missing.join('; ')}.`);
+  const byTitle = clips.filter((c) => c.identity === 'title').length;
+  if (type === 'broll' && byTitle) notes.push(`${byTitle} of ${clips.length} clip${clips.length === 1 ? '' : 's'} go by the video title only (his face or name is not confirmed on screen). Check them before you use them.`);
+  if (clips.some((c) => isSensitive(c))) notes.push('Some clips show violence or abuse (marked "Sensitive"). YouTube may limit videos that use them, and they are left out of the loop.');
+  if (type !== 'news' && notes.length) out.note = notes.join(' ');
 
   if (type === 'words') {
     const ms = research.case?.milestones || [];

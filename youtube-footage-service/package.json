@@ -5,7 +5,8 @@
   "description": "Finds, cuts and checks real footage for the client's chat asks (v3 engine + job server)",
   "type": "module",
   "scripts": {
-    "start": "node src/server.mjs"
+    "start": "node src/server.mjs",
+    "test": "node --test test/quality.test.mjs"
   },
   "dependencies": {
     "mongodb": "^6.22.0"

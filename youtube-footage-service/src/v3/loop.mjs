@@ -4,10 +4,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sh, mkdir } from './lib.mjs';
+import { isSensitive } from './sensitive.mjs';
 
 export async function loop(job, judged, research) {
   const target = Math.min(600, research.loopSeconds || 180);
-  const ok = judged.clips.filter((c) => c.final !== 'REJECT');
+  // sensitive footage (violence, abuse) stays on the page with a tag but is never put into the background loop
+  const ok = judged.clips.filter((c) => c.final !== 'REJECT' && !isSensitive(c));
   const order = { KEEP: 0, MAYBE: 1 };
   const byVideo = {};
   for (const c of [...ok].sort((a, b) => order[a.final] - order[b.final] || (b.value || 0) - (a.value || 0))) (byVideo[c.videoId] ??= []).push(c);
