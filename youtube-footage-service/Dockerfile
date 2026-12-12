@@ -20,6 +20,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY src ./src
 COPY face ./face
+COPY test ./test
 EXPOSE 5005
 ENTRYPOINT ["tini","--"]
 CMD ["node","src/server.mjs"]

@@ -70,7 +70,7 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 - Violence / abuse is tagged `sensitive` (judge tag or a violent title, `sensitive.mjs`) and kept out of the loop.
   "Safe footage only" rejects clips only when his own words ask for it.
 - The page note says what is missing (loop shorter than asked, things no clip shows, how many clips go by the title only).
-- Tests: `npm test` (run in the container: `cd /lab && node --test test/`).
+- Tests: `npm test` (run in the container: `cd /lab && node --test "test/*.test.mjs"`).
 
 ## Free search (Dec 12)
 
