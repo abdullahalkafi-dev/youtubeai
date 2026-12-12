@@ -50,7 +50,7 @@ export function buildResult(dir) {
   const research = readJson(path.join(dir, 'research.json'));
   if (!research) return null;
   const type = research.type || 'words';
-  const out = { type, lead: research.plan?.line_for_client || research.case?.title || '', note: null, loop: null, sections: [], source: null, originals: [], shown: 0, strong: 0 };
+  const out = { type, lead: research.plan?.line_for_client || research.case?.title || '', subject: research.subject || '', people: (research.case?.people || []).filter((p) => p.is_main).map((p) => p.name).slice(0, 3), note: null, loop: null, sections: [], source: null, originals: [], shown: 0, strong: 0 };
 
   if (type === 'original') {
     const src = research.source;

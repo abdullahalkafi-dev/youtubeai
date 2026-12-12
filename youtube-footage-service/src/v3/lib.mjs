@@ -21,7 +21,7 @@ export const CFG = {
     credits: Number(process.env.CAP_CREDITS || 160),
     usd: Number(process.env.CAP_USD || 0.4),
     minutes: Number(process.env.CAP_MINUTES || 90),
-    downloads: Number(process.env.CAP_DOWNLOADS || 25),
+    downloads: Number(process.env.CAP_DOWNLOADS || 40),
   },
   searchCache: '/lab/runs/v2/search/cache', // written by live runs, read ONLY in REPLAY
   mediaCache: '/lab/work/cache', // caps_<id>.json (working copy) and v_<id>/src.mp4
@@ -67,6 +67,7 @@ export class Ledger {
     const searchCredits = tapiRows.filter((r) => r.endpoint !== 'transcript').reduce((a, r) => a + (r.credits || 0), 0);
     return {
       usd: +this.usd.toFixed(4), credits: this.credits, searchCredits, transcriptCredits: this.credits - searchCredits,
+      freeSearches: this.rows.filter((r) => r.kind === 'search' && r.provider === 'yt' && !r.failed && !r.cacheHit).length,
       transcriptsFromStore: this.rows.filter((r) => r.storeHit).length, creditsUsd: +(this.credits * CFG.creditUsd).toFixed(3),
       downloads: this.downloads, minutes: +((Date.now() - this.t0) / 60000).toFixed(1), byStage: by,
     };
@@ -156,6 +157,94 @@ export async function tapi(L, stage, endpoint, params) {
   }
 }
 
+// ---- free YouTube search (Dec 12): yt-dlp's search needs no credits. About 85% of the TranscriptAPI credits went to searches,
+// and searches are never reused, so they are now run with yt-dlp (1-2 s each). It gives title, channel, length, views and the
+// verified mark, but NOT the upload date; a "this week / this month" filter stands in for the date, and exact dates are looked
+// up later, only for the videos that make the reading list (videoDates). SEARCH_PROVIDER=tapi switches back to paid searches.
+// A failed yt-dlp search falls back to TranscriptAPI for that search (1 credit); 4 failures in a row switch the job to TranscriptAPI.
+export const SEARCH_PROVIDER = process.env.SEARCH_PROVIDER || 'yt';
+export const FREE_SEARCH = SEARCH_PROVIDER === 'yt';
+// [label shown, days it stands for (upper bound), YouTube filter code (upload date + type video)]
+export const YT_WINDOWS = { hour: ['last hour', 0, 'EgQIARAB'], today: ['today', 1, 'EgQIAhAB'], week: ['this week', 7, 'EgQIAxAB'], month: ['this month', 30, 'EgQIBBAB'], year: ['this year', 365, 'EgQIBRAB'] };
+let ytFailStreak = 0;
+const fmtLen = (s) => (!s ? '' : s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+const ytEntry = (x, win) => ({
+  videoId: x.id, title: x.title, channelTitle: x.channel || x.uploader || '', channelId: x.channel_id || null, channelVerified: !!x.channel_is_verified,
+  lengthText: fmtLen(x.duration), viewCountText: x.view_count != null ? String(x.view_count) : '',
+  publishedTimeText: win ? YT_WINDOWS[win][0] : '', ageBound: win ? YT_WINDOWS[win][1] : null, live: x.live_status === 'is_live' || x.live_status === 'is_upcoming',
+});
+async function ytFlat(url, n) {
+  const { out } = await sh('yt-dlp', ['--flat-playlist', '-J', '--no-warnings', '--playlist-end', String(n), url], { timeoutMs: 60_000 });
+  return JSON.parse(out).entries || [];
+}
+/** Run one free search with cache-for-replay, retry and ledger row. build() returns the yt-dlp URL; shape() maps entries. */
+async function freeCall(L, stage, key, url, n, shape) {
+  const f = path.join(mkdir(CFG.searchCache), sha1('yt' + key) + '.json');
+  if (REPLAY) {
+    if (fs.existsSync(f)) { L.add({ stage, kind: 'search', cacheHit: true }); return readJson(f); }
+    L.add({ stage, kind: 'search', replayMiss: true }); return null;
+  }
+  const t = Date.now(); let lastErr;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    L.check('search');
+    try {
+      const j = { results: (await ytFlat(url, n)).map(shape).filter((r) => r.videoId || r.channelId) };
+      L.add({ stage, kind: 'search', provider: 'yt', credits: 0, seconds: (Date.now() - t) / 1000, results: j.results.length });
+      ytFailStreak = 0; writeJson(f, j); return j;
+    } catch (e) { lastErr = e; await sleep(1500 * attempt); }
+  }
+  ytFailStreak++; L.add({ stage, kind: 'search', provider: 'yt', failed: 'yt-dlp', seconds: (Date.now() - t) / 1000 });
+  return { error: String(lastErr?.message || lastErr).slice(0, 200) };
+}
+const useYt = () => FREE_SEARCH && ytFailStreak < 4;
+
+/** Video search in the TranscriptAPI result shape. recent: hour|today|week|month|year (upload window) or null. */
+export async function webSearch(L, stage, q, { recent = null, n = 25 } = {}) {
+  q = String(q || '').trim();
+  if (useYt()) {
+    const url = recent && YT_WINDOWS[recent] ? `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=${YT_WINDOWS[recent][2]}` : `ytsearch${n}:${q}`;
+    const j = await freeCall(L, stage, `search|${q}|${recent || ''}`, url, n, (x) => ytEntry(x, recent && YT_WINDOWS[recent] ? recent : null));
+    if (REPLAY || !j?.error) { if (j?.results) j.results = j.results.filter((r) => r.videoId && !r.live); return j; }
+  }
+  return tapi(L, stage, 'search', { q, type: 'video', ...(recent ? { upload_date: recent } : {}) });
+}
+/** Channel lookup by name: [{channelId,title,handle,verified}] */
+export async function webResolveChannel(L, name) {
+  if (useYt()) {
+    const j = await freeCall(L, 'resolve', `resolve|${name}`, `https://www.youtube.com/results?search_query=${encodeURIComponent(name)}&sp=EgIQAg%253D%253D`, 6,
+      (x) => ({ channelId: String(x.id || '').startsWith('UC') ? x.id : null, title: x.title || x.channel || '', handle: '', verified: !!x.channel_is_verified }));
+    if (REPLAY || !j?.error) { if (j?.results) j.results = j.results.filter((r) => r.channelId); return j; }
+  }
+  return tapi(L, 'resolve', 'search', { q: name, type: 'channel' });
+}
+/** Search inside one channel (the same result shape as webSearch). */
+export async function webChannelSearch(L, channelId, q, n = 25) {
+  if (useYt()) {
+    const j = await freeCall(L, 'channel_search', `chsearch|${channelId}|${q}`, `https://www.youtube.com/channel/${channelId}/search?query=${encodeURIComponent(q)}`, n, (x) => ({ ...ytEntry(x, null), channelId: x.channel_id || channelId }));
+    if (REPLAY || !j?.error) { if (j?.results) j.results = j.results.filter((r) => r.videoId && !r.live); return j; }
+  }
+  return tapi(L, 'channel_search', 'channel/search', { channel: channelId, q });
+}
+/**
+ * Exact upload dates for a few videos (3 s each with the service's cookies and pot sidecar), 4 at a time. Never fails the job.
+ * Returns Map(videoId -> {ageDays, age, date}).
+ */
+export async function videoDates(L, ids) {
+  const out = new Map(); if (REPLAY || !ids.length) return out;
+  const base = [...(fs.existsSync(CFG.cookies) ? ['--cookies', CFG.cookies] : []), '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(upload_date)s'];
+  await pool(ids, 4, async (id) => {
+    const t = Date.now();
+    try {
+      const { out: o } = await sh('yt-dlp', [...base, `https://www.youtube.com/watch?v=${id}`], { timeoutMs: 45_000 });
+      const m = o.trim().match(/^(\d{4})(\d{2})(\d{2})$/); if (!m) return;
+      const d = Math.max(0, Math.round((Date.now() - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 864e5));
+      out.set(id, { ageDays: d, date: `${m[1]}-${m[2]}-${m[3]}`, age: d < 1 ? 'today' : d < 31 ? `${d} day${d === 1 ? '' : 's'} ago` : d < 365 ? `${Math.round(d / 30)} months ago` : `${Math.round(d / 365)} year${Math.round(d / 365) === 1 ? '' : 's'} ago` });
+      L.add({ stage: 'dates', kind: 'search', provider: 'yt', credits: 0, seconds: (Date.now() - t) / 1000 });
+    } catch { L.add({ stage: 'dates', kind: 'search', provider: 'yt', failed: 'date', seconds: (Date.now() - t) / 1000 }); }
+  });
+  return out;
+}
+
 // ---- transcript store (Mongo). One document per video:
 // {youtubeId, caps:[{t,d,text}]|null, hasCaptions, segments, source, fetchedAt, recheckAfter (only when no captions)}
 let coll = null, client = null, mongoDown = false;
@@ -235,3 +324,6 @@ export const secs = (t) => String(t || '').split(':').map(Number).reduce((a, n) 
 export const views = (t) => { const m = String(t || '').replace(/,/g, '').match(/([\d.]+)\s*([KMB])?/i); return m ? +m[1] * ({ k: 1e3, m: 1e6, b: 1e9 }[(m[2] || '').toLowerCase()] || 1) : 0; };
 /** Ask types (doc 17). words = their own words; news = TV reports on the latest; broll = shots of a person; visuals = a place or thing, no person; original = the original upload of a pasted link. */
 export const TYPES = ['words', 'news', 'broll', 'visuals', 'original'];
+
+// exported for tests/search.test.mjs
+export const _search = { fmtLen, ytEntry };

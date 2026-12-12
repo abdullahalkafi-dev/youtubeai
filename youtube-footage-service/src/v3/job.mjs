@@ -17,6 +17,8 @@ export class Job {
     if (!this.ask) throw new Error('no request text for job ' + id);
     this.context = context ?? req?.context ?? null; this.forceType = type ?? req?.type ?? null;
     if (!req) writeJson(this.file('request'), { id, ask: this.ask, context: this.context, type: this.forceType, created: new Date().toISOString() });
+    // "Find more": the server writes exclude.json (the videos the earlier ask already used); this run looks for others
+    this.exclude = new Set(readJson(this.file('exclude'), []) || []); this.more = this.exclude.size > 0;
     this.L = new Ledger(path.join(this.dir, 'calls.jsonl'));
     this.warnings = [];
     this.status = { id, ask: this.ask, replay: REPLAY, step: null, done: [], progress: '', stopped: null, warnings: 0 };

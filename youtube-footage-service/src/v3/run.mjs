@@ -10,7 +10,7 @@
 //   broll, visuals  research -> scan -> cut -> judge -> loop -> review -> page   (no transcripts)
 //   original        research -> page                                            (no transcripts, no downloads)
 // env: REPLAY=1 (saved data only, no TranscriptAPI, no downloads), LLM_REUSE=1 (reuse saved model answers),
-//      CAP_CREDITS=160 CAP_USD=0.4 CAP_MINUTES=90 CAP_DOWNLOADS=25, READ_MAX, CUT_MAX, SCAN_MAX=8, SCAN_SECONDS=900
+//      CAP_CREDITS=160 CAP_USD=0.4 CAP_MINUTES=90 CAP_DOWNLOADS=40, READ_MAX, CUT_MAX, SCAN_MAX=16, SEARCH_PROVIDER=yt|tapi, SCAN_SECONDS=900
 import { Job, STEPS } from './job.mjs';
 import { CFG, REPLAY, writeJson, closeStore } from './lib.mjs';
 import { research, importV2 } from './research.mjs';

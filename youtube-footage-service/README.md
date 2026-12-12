@@ -40,6 +40,13 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
   (title, channel and YouTube link of each clip).
 - `GET /api/footage/files/:id/<clips/x.mp4|clips/x_f1.jpg|loop/loop.mp4>?k=...[&dl=1]`: files, signed per job (video tags
   cannot send a login). Range requests work.
+- `POST /api/footage/jobs/:id/more`: **Find more**. The same ask again; the engine skips the videos the first run used (`exclude.json` in
+  the new job folder, chained across several "more" runs) and reads lists 1.6x wider. A new job with `moreOf` set.
+- People page (Dec 12): `GET|POST /api/footage/people` (`?channelId=` / `{channelId,name}`), `DELETE /people/:id`,
+  `POST /people/:id/ask {tab}` (tab = news | talking | background | court; each is a ready-made ask with the right type, see `TABS`
+  in `server.mjs`), `POST /people/:id/photos {image: dataURL}` (the photo goes through `face.py ref` into `/lab/work/refs.json`;
+  `cut.mjs refKeys` also reads that file, so the face check confirms shots of the person). Up to 8 photos; removing the person
+  removes the photo faces again (`face.py unref`). Collection `footage_people`; their asks are jobs with `personId` + `tab`.
 - `GET /api/footage/health`
 
 ## Where things are
@@ -63,7 +70,17 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 - Violence / abuse is tagged `sensitive` (judge tag or a violent title, `sensitive.mjs`) and kept out of the loop.
   "Safe footage only" rejects clips only when his own words ask for it.
 - The page note says what is missing (loop shorter than asked, things no clip shows, how many clips go by the title only).
-- Tests: `npm test` (run in the container: `cd /lab && node --test test/quality.test.mjs`).
+- Tests: `npm test` (run in the container: `cd /lab && node --test test/`).
+
+## Free search (Dec 12)
+
+Searches (about 85% of the TranscriptAPI credits) now run with yt-dlp (`webSearch`, `webResolveChannel`, `webChannelSearch` in
+`src/v3/lib.mjs`): 1-2 s each, 0 credits. YouTube gives no upload date in a search, so a "this week / this month" filter stands in for
+it while ranking, and exact dates are looked up (3 s each, free) only for the videos on the reading list. A failed search falls back to
+TranscriptAPI for that one search; 4 failures in a row switch the job to TranscriptAPI. `SEARCH_PROVIDER=tapi` turns it all off.
+Transcripts are still TranscriptAPI (stored forever in Mongo).
+Scan (person / place footage): sheets are read 4 at a time; a video longer than 15 min is sampled in three 5-minute windows;
+a video over 2 hours downloads only its first 15 minutes (`head.mp4`; a download section from the middle of a stream stalls).
 
 ## Switches
 
@@ -71,7 +88,7 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 - `FOOTAGE_JOBS` (backend, default `off`): `on` lets the chat queue jobs for footage asks (clips card under the reply).
 - `FOOTAGE_CONCURRENCY` (2; more asks wait in the queue), `FOOTAGE_KEEP_DAYS` (30: clip files, the links stay),
   `FOOTAGE_SOURCE_DAYS` (3: downloaded videos), `FOOTAGE_STALE_HOURS` (6), per-job caps `CAP_CREDITS` (160),
-  `CAP_USD` (0.4), `CAP_MINUTES` (90), `CAP_DOWNLOADS` (25).
+  `CAP_USD` (0.4), `CAP_MINUTES` (90), `CAP_DOWNLOADS` (40), `SCAN_MAX` (16 videos), `CUT_MAX` (32 shots), `SEARCH_PROVIDER` (yt | tapi).
 
 ## Operate
 

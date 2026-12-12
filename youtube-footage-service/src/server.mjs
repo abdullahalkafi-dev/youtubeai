@@ -8,6 +8,11 @@
 //   GET  /api/footage/picks?channelId=     his starred clips across asks
 //   POST /api/footage/zip {items:[{jobId,clipId}]}  one zip of the chosen clips + sources.txt (same login)
 //   GET  /api/footage/files/:id/<file>?k=  clip / poster / loop file; k is a per-job signature (video tags cannot send a login)
+//   POST /api/footage/jobs/:id/more        "Find more": the same ask again, skipping the videos the first run used
+//   GET/POST /api/footage/people?channelId=  the People page: people he follows, with their latest clips per tab
+//   POST /api/footage/people/:id/ask {tab}   news | talking | background | court: a ready-made ask about that person
+//   POST /api/footage/people/:id/photos      a photo of the person (the face check then confirms shots of them)
+//   DELETE /api/footage/people/:id           remove a person from the list
 //   GET  /api/footage/health
 // The queue lives in Mongo youtube_ai.footage_jobs, so a restart resumes jobs (run.mjs skips finished steps).
 // Problems are written to the job document (error, stopped) and the log for the developer; the client only ever sees
@@ -62,7 +67,7 @@ const STEP_TEXT = {
 };
 
 // ---------- Mongo ----------
-let db, jobs, users, channels, marks;
+let db, jobs, users, channels, marks, people;
 async function connect() {
   const client = await MongoClient.connect(C.mongoUrl, { serverSelectionTimeoutMS: 10_000 });
   db = client.db(C.dbName);
@@ -70,11 +75,14 @@ async function connect() {
   users = db.collection('users');
   channels = db.collection('channels');
   marks = db.collection('footage_marks');
+  people = db.collection('footage_people');
   await jobs.createIndex({ status: 1, createdAt: 1 });
   await jobs.createIndex({ threadId: 1, createdAt: -1 });
   await jobs.createIndex({ channelId: 1, createdAt: -1 });
   await marks.createIndex({ userId: 1, jobId: 1, clipId: 1 }, { unique: true });
   await marks.createIndex({ channelId: 1, userId: 1, pick: 1 });
+  await people.createIndex({ channelId: 1, key: 1 }, { unique: true });
+  await jobs.createIndex({ channelId: 1, personId: 1, createdAt: -1 });
 }
 
 // ---------- auth ----------
@@ -116,8 +124,8 @@ async function canSee(req, job) {
 }
 
 /** Queue one job. The same ask in the same chat / on the same channel within 3 minutes (double click, retry) is one job. */
-async function queueJob({ ask, context = null, type = null, userId = null, channelId = null, threadId = null, source }) {
-  const dupWhere = threadId ? { threadId: String(threadId) } : { channelId: channelId ? String(channelId) : null, source };
+async function queueJob({ ask, context = null, type = null, userId = null, channelId = null, threadId = null, source, personId = null, tab = null, moreOf = null, exclude = null }) {
+  const dupWhere = threadId ? { threadId: String(threadId) } : { channelId: channelId ? String(channelId) : null, source, ...(moreOf ? { moreOf } : {}) };
   const dup = await jobs.findOne({ ...dupWhere, ask, createdAt: { $gt: new Date(Date.now() - 180_000) } });
   if (dup) return { id: dup._id, existing: true };
   const id = `fj-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(6).toString('hex')}`;
@@ -126,7 +134,10 @@ async function queueJob({ ask, context = null, type = null, userId = null, chann
     type: ['words', 'news', 'broll', 'visuals', 'original'].includes(type) ? type : null,
     userId: userId ? String(userId) : null, channelId: channelId ? String(channelId) : null, threadId: threadId ? String(threadId) : null,
     source, attempts: 0, createdAt: new Date(),
+    ...(personId ? { personId, tab } : {}), ...(moreOf ? { moreOf } : {}),
   });
+  // "find more": the engine skips these videos (src/v3/job.mjs reads exclude.json)
+  if (exclude?.length) { fs.mkdirSync(jobDir(id), { recursive: true }); fs.writeFileSync(path.join(jobDir(id), 'exclude.json'), JSON.stringify(exclude)); }
   log(`[${id}] queued from ${source}${threadId ? ' thread ' + threadId : ''}`);
   setImmediate(pump);
   return { id, existing: false };
@@ -143,7 +154,7 @@ function liveStatus(id) {
 
 function view(job) {
   const sign = (f) => (f ? `/api/footage/files/${job._id}/${f}?k=${fileKey(job._id)}` : null);
-  const base = { id: job._id, status: job.status, createdAt: job.createdAt, finishedAt: job.finishedAt || null, ask: job.ask };
+  const base = { id: job._id, status: job.status, createdAt: job.createdAt, finishedAt: job.finishedAt || null, ask: job.ask, moreOf: job.moreOf || null, personId: job.personId || null, tab: job.tab || null };
   if (job.status === 'queued' || job.status === 'running') {
     const live = job.status === 'running' ? liveStatus(job._id) : { step: null, type: job.type || null };
     return { ...base, status: 'working', step: live.step, stepText: live.step ? STEP_TEXT[live.step] || 'Working' : 'Waiting to start', detail: live.detail || null, type: live.type || job.type || null };
@@ -153,7 +164,7 @@ function view(job) {
     const expired = !!job.expired;
     const clip = (c) => ({ ...c, file: expired ? null : sign(c.file), poster: expired ? null : sign(c.poster), link: `https://youtu.be/${c.videoId}${c.start ? `?t=${c.start}` : ''}` });
     return {
-      ...base, status: 'done', type: r.type, lead: r.lead, note: r.note, expired, shown: r.shown, strong: r.strong,
+      ...base, status: 'done', type: r.type, lead: r.lead, subject: r.subject || null, people: r.people || [], note: r.note, expired, shown: r.shown, strong: r.strong,
       loop: r.loop && !expired ? { ...r.loop, file: sign(r.loop.file) } : null,
       sections: (r.sections || []).map((s) => ({ ...s, clips: s.clips.map(clip) })),
       source: r.source, originals: r.originals || [],
@@ -335,6 +346,27 @@ function sendFile(req, res, file, name, download) {
   fs.createReadStream(file).pipe(res);
 }
 
+const keyOf = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/ /g, '_');
+// the People page: one ready-made ask per tab (the words are what he would say himself)
+const TABS = {
+  news: { label: 'Latest news', type: 'news', ask: (n) => `Latest news reports about ${n}. Newest first.` },
+  talking: { label: 'Talking', type: 'words', ask: (n) => `${n} talking in their own words: interviews, podcasts, statements, and their songs or freestyles.` },
+  background: { label: 'Background', type: 'broll', ask: (n) => `Background footage of ${n}: arriving, leaving, walking, in public, in court. Short clean shots to play behind me.` },
+  court: { label: 'Court & police', type: 'news', ask: (n) => `Court, police and jail video about ${n}: the arrest, court hearings, bodycam and surveillance footage. Not commentary.` },
+};
+const PHOTO_LIMIT = 8;
+const run = (cmd, args, ms = 120_000) => new Promise((resolve) => { const p = spawn(cmd, args, { cwd: '/lab' }); let out = ''; p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; }); const t = setTimeout(() => p.kill('SIGKILL'), ms); p.on('close', (code) => { clearTimeout(t); resolve({ code, out }); }); });
+const personView = (p, tabJobs) => ({ id: p._id, name: p.name, photos: p.photos || 0, createdAt: p.createdAt, tabs: Object.fromEntries(Object.keys(TABS).map((t) => { const j = tabJobs?.get(t); if (!j) return [t, null]; const v = view(j); return [t, { jobId: j._id, status: v.status, stepText: v.stepText || null, shown: v.shown || 0, strong: v.strong || 0, createdAt: j.createdAt, finishedAt: j.finishedAt || null }]; })) });
+async function personOf(req, res) {
+  const m = /^\/api\/footage\/people\/(fp-[a-f0-9]{12})/.exec(new URL(req.url, 'http://x').pathname);
+  const person = m && await people.findOne({ _id: m[1], hidden: { $ne: true } });
+  if (!person) { send(res, 404, { message: 'not found' }); return null; }
+  const user = await whoIs(req);
+  if (user === 401) { send(res, 401, { message: 'login' }); return null; }
+  if (await ownsChannel(user, person.channelId)) { send(res, 403, { message: 'not yours' }); return null; }
+  return { person, user };
+}
+
 const safeName = (s) => String(s || 'clip').normalize('NFKD').replace(/[^\w -]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'clip';
 
 async function handle(req, res) {
@@ -371,7 +403,7 @@ async function handle(req, res) {
       const denied = await ownsChannel(user, channelId);
       if (denied) return send(res, denied, { message: 'not yours' });
       const list = await jobs.find({ channelId: String(channelId), hidden: { $ne: true } }).sort({ createdAt: -1 }).limit(100).toArray();
-      return send(res, 200, { enabled: C.enabled, jobs: list.map((j) => { const v = view(j); return { id: v.id, ask: v.ask, status: v.status, stepText: v.stepText || null, detail: v.detail || null, type: v.type || null, shown: v.shown || 0, strong: v.strong || 0, createdAt: v.createdAt, finishedAt: v.finishedAt }; }) });
+      return send(res, 200, { enabled: C.enabled, jobs: list.map((j) => { const v = view(j); return { id: v.id, ask: v.ask, moreOf: v.moreOf, personId: v.personId, tab: v.tab, status: v.status, stepText: v.stepText || null, detail: v.detail || null, type: v.type || null, shown: v.shown || 0, strong: v.strong || 0, createdAt: v.createdAt, finishedAt: v.finishedAt }; }) });
     }
     if (req.method === 'POST') {
       const b = await body(req);
@@ -473,6 +505,98 @@ async function handle(req, res) {
     if (total > 1.5e9) return send(res, 413, { message: 'That is too much to zip at once. Choose fewer clips.' });
     files.push({ name: 'sources.txt', buffer: Buffer.from(`Where each clip comes from (credit the channel when you use it):\n\n${lines.join('\n')}`, 'utf8') });
     return sendZip(res, files, `clips-${new Date().toISOString().slice(0, 10)}.zip`);
+  }
+
+  // "Find more": the same ask, skipping the videos the first run used (and wider lists)
+  m = /^\/api\/footage\/jobs\/([^/]+)\/more$/.exec(p);
+  if (m && req.method === 'POST') {
+    if (!ID_RE.test(m[1])) return send(res, 404, { message: 'not found' });
+    const job = await jobs.findOne({ _id: m[1] });
+    if (!job) return send(res, 404, { message: 'not found' });
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    const denied = await ownsChannel(user, job.channelId);
+    if (denied) return send(res, denied, { message: 'not yours' });
+    if (!C.enabled) return send(res, 503, { message: 'Finding clips is paused right now. Try again later.' });
+    const type = job.result?.type || job.type;
+    if (job.status === 'queued' || job.status === 'running') return send(res, 409, { message: 'This ask is still working.' });
+    if (type === 'original') return send(res, 400, { message: 'There is nothing more to find for an original: the list above is every likely upload.' });
+    const research = job.expired ? null : readJson(path.join(jobDir(job._id), 'research.json'));
+    if (!research?.readList) return send(res, 410, { message: 'Those results are too old to extend. Ask again.' });
+    const used = [...new Set([...(readJson(path.join(jobDir(job._id), 'exclude.json')) || []), ...research.readList.map((v) => v.videoId)])];
+    const q = await queueJob({ ask: job.ask, context: job.context, type, userId: user._id, channelId: job.channelId, source: 'clips-more', moreOf: job._id, personId: job.personId, tab: job.tab, exclude: used });
+    return send(res, q.existing ? 200 : 201, view(await jobs.findOne({ _id: q.id })));
+  }
+
+  // ---------- People ----------
+  if (p === '/api/footage/people') {
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    if (req.method === 'GET') {
+      const channelId = url.searchParams.get('channelId');
+      const denied = await ownsChannel(user, channelId);
+      if (denied) return send(res, denied, { message: 'not yours' });
+      const list = await people.find({ channelId: String(channelId), hidden: { $ne: true } }).sort({ createdAt: -1 }).limit(100).toArray();
+      const js = list.length ? await jobs.find({ channelId: String(channelId), personId: { $in: list.map((x) => x._id) }, hidden: { $ne: true }, moreOf: { $exists: false } }).sort({ createdAt: -1 }).limit(600).toArray() : [];
+      const byPerson = new Map();
+      for (const j of js) { const m1 = byPerson.get(j.personId) || new Map(); if (!m1.has(j.tab)) m1.set(j.tab, j); byPerson.set(j.personId, m1); }
+      // names he could add: the people his earlier asks were about
+      const known = new Set(list.map((x) => x.key));
+      const seen = await jobs.find({ channelId: String(channelId), status: 'done', 'result.people.0': { $exists: true } }).sort({ createdAt: -1 }).limit(150).project({ 'result.people': 1 }).toArray();
+      const suggestions = [...new Set(seen.flatMap((j) => j.result?.people || []).filter((n) => n && !known.has(keyOf(n))))].slice(0, 30);
+      return send(res, 200, { enabled: C.enabled, people: list.map((x) => personView(x, byPerson.get(x._id))), suggestions, tabs: Object.fromEntries(Object.entries(TABS).map(([k, v]) => [k, v.label])) });
+    }
+    if (req.method === 'POST') {
+      const b = await body(req);
+      const denied = await ownsChannel(user, b.channelId);
+      if (denied) return send(res, denied, { message: 'not yours' });
+      const name = String(b.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const key = keyOf(name);
+      if (name.length < 2 || key.length < 2) return send(res, 400, { message: 'Type the name of the person.' });
+      const have = await people.findOne({ channelId: String(b.channelId), key });
+      if (have && !have.hidden) return send(res, 200, personView(have, null));
+      if (have) { await people.updateOne({ _id: have._id }, { $set: { hidden: false, name } }); return send(res, 200, personView({ ...have, name }, null)); }
+      const doc = { _id: `fp-${crypto.randomBytes(6).toString('hex')}`, channelId: String(b.channelId), userId: String(user._id), name, key, photos: 0, createdAt: new Date() };
+      await people.insertOne(doc);
+      return send(res, 201, personView(doc, null));
+    }
+  }
+  m = /^\/api\/footage\/people\/(fp-[a-f0-9]{12})(\/ask|\/photos)?$/.exec(p);
+  if (m && req.method === 'DELETE' && !m[2]) {
+    const got = await personOf(req, res); if (!got) return;
+    // photos he uploaded stop counting: their face data goes, and the picture files with it
+    if (got.person.photos > 0) { await run('python3', ['/lab/face/face.py', 'unref', got.person.key, String(got.person.photos)]); fs.rmSync(path.join('/lab/work/people', got.person.key), { recursive: true, force: true }); }
+    await people.updateOne({ _id: got.person._id }, { $set: { hidden: true, hiddenAt: new Date(), photos: 0 } });
+    return send(res, 200, { ok: true });
+  }
+  if (m && m[2] === '/ask' && req.method === 'POST') {
+    const got = await personOf(req, res); if (!got) return;
+    if (!C.enabled) return send(res, 503, { message: 'Finding clips is paused right now. Try again later.' });
+    const tab = TABS[String((await body(req)).tab || '')];
+    if (!tab) return send(res, 400, { message: 'Choose what you want about this person.' });
+    const tabKey = Object.keys(TABS).find((k) => TABS[k] === tab);
+    const busy = await jobs.findOne({ personId: got.person._id, tab: tabKey, status: { $in: ['queued', 'running'] } });
+    if (busy) return send(res, 200, view(busy));
+    const q = await queueJob({ ask: tab.ask(got.person.name), type: tab.type, userId: got.user._id, channelId: got.person.channelId, source: 'people', personId: got.person._id, tab: tabKey });
+    return send(res, q.existing ? 200 : 201, view(await jobs.findOne({ _id: q.id })));
+  }
+  // a photo of the person: the face check uses it to confirm shots of them (needs a big, clear, front-facing face)
+  if (m && m[2] === '/photos' && req.method === 'POST') {
+    const got = await personOf(req, res); if (!got) return;
+    const person = got.person;
+    if ((person.photos || 0) >= PHOTO_LIMIT) return send(res, 400, { message: `That is enough photos (${PHOTO_LIMIT}). Remove the person and add them again to start over.` });
+    const b = await body(req, 9_000_000);
+    const mt = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(b.image || ''));
+    if (!mt) return send(res, 400, { message: 'Use a JPG, PNG or WEBP photo.' });
+    const buf = Buffer.from(mt[2], 'base64');
+    if (buf.length < 5_000 || buf.length > 6_000_000) return send(res, 400, { message: 'The photo is too small or too big (up to 6 MB).' });
+    const dir = path.join('/lab/work/people', person.key); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${Date.now()}.${mt[1] === 'jpeg' ? 'jpg' : mt[1]}`);
+    fs.writeFileSync(file, buf);
+    const r = await run('python3', ['/lab/face/face.py', 'ref', person.key, file]);
+    if (!/added 1/.test(r.out)) { fs.rmSync(file, { force: true }); log(`[people ${person._id}] photo refused: ${r.out.slice(-120).replace(/\n/g, ' ')}`); return send(res, 422, { message: 'No clear face found in that photo. Use one where the face is big and looks at the camera.' }); }
+    await people.updateOne({ _id: person._id }, { $inc: { photos: 1 } });
+    return send(res, 200, { ok: true, photos: (person.photos || 0) + 1 });
   }
 
   m = /^\/api\/footage\/files\/([^/]+)\/(.+)$/.exec(p);

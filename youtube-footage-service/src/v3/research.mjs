@@ -1,13 +1,13 @@
 // Step 1 RESEARCH: messy request -> ask type -> who/what -> (case file) -> searches in lanes -> title screen -> reading list.
 // Dec 11 (doc 17/18): one path per ask type. His real asks are mostly news updates, then shots of a person, topic visuals,
 // their own words, and "find the original". Each type has its own searches, stop limits and lanes.
-// - searches are always fresh (never reused live); transcripts come from the store when we have them
+// - searches are free since Dec 12 (yt-dlp, lib.mjs webSearch); they are always fresh (never reused live); transcripts come from the store when we have them
 // - names must be seen in real YouTube titles when the type needs a person
 // - "this / that topic" asks are resolved from the conversation the website passes in (--context)
 // - recency: "latest / today" ranks new uploads first; "old" footage is not penalised
 import fs from 'node:fs';
 import path from 'node:path';
-import { askJson, tapi, captions, pool, mkdir, readJson, writeJson, Stop, norm, slug, mid, ageDays, secs, views, REPLAY, TYPES } from './lib.mjs';
+import { askJson, tapi, captions, pool as runPool, webSearch, webResolveChannel, webChannelSearch, videoDates, FREE_SEARCH, mkdir, readJson, writeJson, Stop, norm, slug, mid, ageDays, secs, views, REPLAY, TYPES } from './lib.mjs';
 
 const HOST = 'a YouTube commentary host who covers criminal cases, prison and rap stories. He talks live over background footage and needs real clips';
 const OWN_CHANNEL = /unique mecca/i;
@@ -63,35 +63,48 @@ Return JSON {"type":"...","recency":"latest|old|any","subject":"who or what, pla
   job.log('type:', type, '| recency:', parse.recency, '| subject:', parse.subject, '| names:', JSON.stringify(parse.names));
   if (type === 'original') return researchOriginal(job, parse);
 
-  const P = PROFILES[type];
+  // a "find more" run skips what the earlier ask used and reads wider lists (the earlier lists were full: 200+ videos were dropped for room)
+  const base = PROFILES[type];
+  const P = job.more ? { ...base, readMin: 1, laneMin: 1, scoutMin: 1, slots: Object.fromEntries(Object.entries(base.slots).map(([k, n]) => [k, Math.round(n * 1.6)])) } : base;
+  if (job.more) job.log(`find more: skipping ${job.exclude.size} videos the earlier ask used; lists 1.6x wider`);
   const pool = new Map(); const queries = []; const matchedChannels = new Set();
   const stats = { searches: 0, failed: 0, empty: 0 };
   const absorb = (results, via) => {
     let added = 0;
     for (const r of results || []) {
-      if (!r.videoId || OWN_CHANNEL.test(r.channelTitle || '')) continue;
+      if (!r.videoId || OWN_CHANNEL.test(r.channelTitle || '') || job.exclude.has(r.videoId)) continue;
       let v = pool.get(r.videoId);
-      if (!v) { v = { videoId: r.videoId, title: r.title, channel: r.channelTitle, channelId: r.channelId, verified: !!r.channelVerified, length: r.lengthText || '', sec: secs(r.lengthText), age: r.publishedTimeText || '', ageDays: ageDays(r.publishedTimeText), views: r.viewCountText || '', via: [] }; pool.set(r.videoId, v); added++; }
+      if (!v) { v = { videoId: r.videoId, title: r.title, channel: r.channelTitle, channelId: r.channelId, verified: !!r.channelVerified, length: r.lengthText || '', sec: secs(r.lengthText), age: r.publishedTimeText || '', ageDays: r.ageBound ?? ageDays(r.publishedTimeText), views: r.viewCountText || '', via: [] }; pool.set(r.videoId, v); added++; }
+      else if (r.ageBound != null && (v.ageDays == null || r.ageBound < v.ageDays)) { v.ageDays = r.ageBound; v.age = r.publishedTimeText; } // seen in a narrower window
       v.via.push(via);
     }
     return added;
   };
   // recent = TranscriptAPI upload_date window (hour|today|week|month|year); used for 'latest' news asks
+  // free search can afford two windows for a "latest" ask: this week first, then this month (narrower window = younger age)
+  const reserved = new Set();
   const search = async (q, lane, recent = null) => {
-    const key = norm(q) + (recent ? ' @' + recent : ''); if (!norm(q) || queries.some((x) => x.key === key)) return;
-    stats.searches++;
-    const j = await tapi(L, 'search', 'search', { q: q.trim(), type: 'video', ...(recent ? { upload_date: recent } : {}) });
-    if (j?.error) { stats.failed++; job.warn(`search failed "${q}": ${j.error}`); }
-    if (!j?.results?.length) stats.empty++;
-    queries.push({ key, q: recent ? q + ' [' + recent + ']' : q, lane, results: j?.results?.length || 0, added: absorb(j?.results, `${lane}: ${q}`) });
+    if (!norm(q)) return;
+    for (const w of recent === 'month' && FREE_SEARCH ? ['week', 'month'] : [recent]) {
+      const key = norm(q) + (w ? ' @' + w : ''); if (reserved.has(key)) continue; reserved.add(key);
+      stats.searches++;
+      const j = await webSearch(L, 'search', q, { recent: w });
+      if (j?.error) { stats.failed++; job.warn(`search failed "${q}": ${j.error}`); }
+      if (!j?.results?.length) stats.empty++;
+      queries.push({ key, q: w ? q + ' [' + w + ']' : q, lane, results: j?.results?.length || 0, added: absorb(j?.results, `${lane}: ${q}`) });
+    }
   };
+  // a task that throws must not vanish: runPool keeps the error as a result, so report it
+  const runAll = async (tasks) => { const out = await runPool(tasks, FREE_SEARCH ? 4 : 1, (t) => t()); for (const o of out) if (o?.error) job.warn('search task failed: ' + String(o.error).slice(0, 160)); };
   const channelSearch = async (name, q) => {
-    const c = await tapi(L, 'resolve', 'search', { q: name, type: 'channel' });
     const n = norm(name).replace(/ /g, '');
+    // a channel we already saw in the results needs no lookup
+    const seenCh = n.length >= 3 ? [...pool.values()].find((v) => v.channelId && norm(v.channel).replace(/ /g, '') === n) : null;
+    const c = seenCh ? { results: [{ channelId: seenCh.channelId, title: seenCh.channel, handle: '', verified: seenCh.verified }] } : await webResolveChannel(L, name);
     const match = (c?.results || []).filter((x) => { const a = norm(x.title).replace(/ /g, ''), h = norm(x.handle).replace(/ /g, ''); return n && (a.includes(n) || n.includes(a) || h.includes(n)); }).sort((a, b) => (b.verified ? 1 : 0) - (a.verified ? 1 : 0))[0];
     if (!match) { job.warn(`no channel match for "${name}"`); return; }
     matchedChannels.add(match.channelId);
-    const j = await tapi(L, 'channel_search', 'channel/search', { channel: match.channelId, q });
+    const j = await webChannelSearch(L, match.channelId, q);
     queries.push({ key: norm(`${match.channelId} ${q}`), q: `[${match.title}] ${q}`, lane: 'channel', results: j?.results?.length || 0, added: absorb(j?.results, `channel ${match.title}: ${q}`) });
   };
   const healthy = (phase, minVideos) => {
@@ -101,7 +114,7 @@ Return JSON {"type":"...","recency":"latest|old|any","subject":"who or what, pla
 
   // ---- 2. scout
   job.progress('first searches');
-  for (const q of (parse.scout_queries || []).slice(0, 6)) await search(q, 'scout');
+  await runAll((parse.scout_queries || []).slice(0, 6).map((q) => () => search(q, 'scout')));
   healthy('first searches', P.scoutMin);
   const scoutRows = () => [...pool.values()].map(row);
 
@@ -201,18 +214,21 @@ Return JSON {"chosen_event":"...","line_for_client":"one short plain sentence sa
 
   // ---- 6. targeted searches (per type)
   job.progress('searching in lanes');
-  if (type === 'words') for (const p of mains) for (const s of ['interview', 'full interview', 'podcast', 'official video']) await search(`${p.name} ${s}`, 'person');
-  if (type === 'broll') for (const p of mains.slice(0, 2)) for (const s of ['arrives', 'leaves court', 'b roll', 'walks']) await search(`${p.name} ${s}`, 'person');
+  // searches cost nothing now, so every lane gets more of them (more candidate videos is what more clips need)
+  const tasks = [];
+  if (type === 'words') for (const p of mains) for (const s of ['interview', 'full interview', 'podcast', 'official video']) tasks.push(() => search(`${p.name} ${s}`, 'person'));
+  if (type === 'broll') for (const p of mains.slice(0, 2)) for (const s of FREE_SEARCH ? ['arrives', 'leaves court', 'b roll', 'walks', 'red carpet', 'paparazzi', 'exclusive footage', 'in public', 'airport', 'outside'] : ['arrives', 'leaves court', 'b roll', 'walks']) tasks.push(() => search(`${p.name} ${s}`, 'person'));
   const recentWin = type === 'news' && parse.recency === 'latest' ? 'month' : null;
-  for (const w of (plan.wants || []).slice(0, type === 'words' ? 12 : 8)) for (const [i, q] of (w.queries || []).slice(0, 2).entries()) await search(q, w.lane || 'want', i === 0 ? recentWin : null);
+  for (const w of (plan.wants || []).slice(0, type === 'words' ? 12 : FREE_SEARCH ? 10 : 8)) for (const [i, q] of (w.queries || []).slice(0, FREE_SEARCH ? 3 : 2).entries()) tasks.push(() => search(q, w.lane || 'want', i === 0 ? recentWin : null));
   if (type === 'words') {
-    for (const m of caseFile.milestones.slice(0, 14)) for (const q of (m.queries || []).slice(0, 1)) await search(q, 'history');
-    for (const q of songs.slice(0, 4)) await search(q, 'songs');
-    for (const p of caseFile.connected_people.slice(0, 4)) await search(`${p.name} ${mains[0].name} interview`, 'connected');
+    for (const m of caseFile.milestones.slice(0, 14)) for (const q of (m.queries || []).slice(0, 1)) tasks.push(() => search(q, 'history'));
+    for (const q of songs.slice(0, 4)) tasks.push(() => search(q, 'songs'));
+    for (const p of caseFile.connected_people.slice(0, 4)) tasks.push(() => search(`${p.name} ${mains[0].name} interview`, 'connected'));
   }
-  for (const c of (plan.trusted_channels || []).slice(0, type === 'words' ? 5 : 3)) await channelSearch(c.name, c.query || subject);
+  await runAll(tasks);
+  for (const c of (plan.trusted_channels || []).slice(0, FREE_SEARCH ? 6 : type === 'words' ? 5 : 3)) await channelSearch(c.name, c.query || subject);
   healthy('lane searches', P.laneMin);
-  for (const v of prior?.videos || []) if (!pool.has(v.videoId)) pool.set(v.videoId, { ...v, via: ['saved case'] });
+  for (const v of prior?.videos || []) if (!pool.has(v.videoId) && !job.exclude.has(v.videoId)) pool.set(v.videoId, { ...v, via: ['saved case'] });
   if (mains.length) {
     const watch = [...mains, ...caseFile.connected_people.slice(0, 6)].map((p) => norm(p.name).split(' ').slice(-2).join(' '));
     for (const id of [...new Set([...matchedChannels, ...(prior?.channelIds || [])])].slice(0, 10)) {
@@ -284,10 +300,19 @@ Return JSON {"items":[{"id":"video id","score":0,"type":"...","unrelated":false,
     system: `Check a footage reading list against the wanted clips (ask type: ${type}). For each want with NO good video on the list that could supply it, write up to 2 NEW short YouTube searches using names, show names or wording learned from the list. Do not repeat earlier searches.
 Return JSON {"missing":[{"want":"id","queries":["..."]}]}`,
     user: `WANTS: ${JSON.stringify(plan.wants)}\nEARLIER SEARCHES: ${queries.map((q) => q.q).join(' ; ')}\n\nREADING LIST:\n${Object.entries(sel.lanes).map(([t, l]) => `## ${t}\n${l.map(row).join('\n')}`).join('\n')}` });
-  for (const m of (gap.missing || []).slice(0, type === 'words' ? 5 : 3)) for (const q of (m.queries || []).slice(0, 2)) await search(q, 'gap');
+  await runAll((gap.missing || []).slice(0, type === 'words' ? 5 : FREE_SEARCH ? 5 : 3).flatMap((m) => (m.queries || []).slice(0, 2).map((q) => () => search(q, 'gap'))));
   await screen(); sel = select();
 
-  const slim = (v) => ({ videoId: v.videoId, title: v.title, channel: v.channel, verified: v.verified, length: v.length, sec: v.sec, age: v.age, ageDays: v.ageDays, views: v.views, score: v.s?.score ?? null, rank: v.rank ?? null, type: v.s?.type ?? null, m: v.s?.m ?? null, drop: v.drop, via: v.via.slice(0, 3) });
+  // exact upload dates for the videos that made the list (free; the filters above only gave a window)
+  if (FREE_SEARCH) {
+    const picked = Object.values(sel.lanes).flat();
+    const dates = await videoDates(L, picked.map((v) => v.videoId));
+    for (const v of picked) { const d = dates.get(v.videoId); if (d) { v.ageDays = d.ageDays; v.age = d.age; v.uploaded = d.date; } }
+    job.log(`exact dates for ${dates.size} of ${picked.length} listed videos`);
+    // a "latest" news ask has no use for a report more than a year old (the search could not tell; the exact date can)
+    if (type === 'news' && parse.recency === 'latest') for (const [t, l] of Object.entries(sel.lanes)) sel.lanes[t] = l.filter((v) => { if (v.ageDays != null && v.ageDays > 365) { v.drop = 'too old for a latest ask'; return false; } return true; });
+  }
+  const slim = (v) => ({ videoId: v.videoId, title: v.title, channel: v.channel, verified: v.verified, length: v.length, sec: v.sec, age: v.age, ageDays: v.ageDays, uploaded: v.uploaded || null, views: v.views, score: v.s?.score ?? null, rank: v.rank ?? null, type: v.s?.type ?? null, m: v.s?.m ?? null, drop: v.drop, via: v.via.slice(0, 3) });
   const readList = Object.entries(sel.lanes).flatMap(([t, l]) => l.map((v) => ({ ...slim(v), lane: t })));
   if (readList.length < P.readMin) throw new Stop('not_found', `only ${readList.length} usable videos after screening (need ${P.readMin} for a ${type} ask)`);
   const coverage = caseFile.milestones.map((m) => ({ id: m.id, date: m.date, what: m.what, check: m.check, videos: readList.filter((v) => v.m === m.id).length }));
@@ -318,7 +343,7 @@ async function researchOriginal(job, parse) {
   const seen = new Map(); const queries = [];
   const search = async (q) => {
     if (!q || queries.includes(norm(q))) return; queries.push(norm(q));
-    const j = await tapi(L, 'search', 'search', { q, type: 'video' });
+    const j = await webSearch(L, 'search', q);
     for (const r of j?.results || []) if (r.videoId && r.videoId !== srcId && !seen.has(r.videoId) && !OWN_CHANNEL.test(r.channelTitle || '')) seen.set(r.videoId, { videoId: r.videoId, title: r.title, channel: r.channelTitle, verified: !!r.channelVerified, length: r.lengthText || '', sec: secs(r.lengthText), age: r.publishedTimeText || '', ageDays: ageDays(r.publishedTimeText), views: r.viewCountText || '' });
   };
   const words = norm(meta.title || '').split(' ').filter((w) => w.length > 2 && !/^(the|and|for|with|video|full|new|watch|exclusive)$/.test(w));
@@ -348,10 +373,10 @@ Return JSON {"items":[{"id":"video id","source":0,"kind":"police_or_court|news|a
   const thumb = async (id) => { try { const r = await fetch(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`, { signal: AbortSignal.timeout(15000) }); return r.ok ? Buffer.from(await r.arrayBuffer()) : null; } catch { return null; } };
   const srcThumb = await thumb(srcId);
   const imgs = [];
-  await pool(cands, 6, async (c) => { c.thumb = await thumb(c.videoId); });
+  await runPool(cands, 6, async (c) => { c.thumb = await thumb(c.videoId); });
   for (const c of cands) if (c.thumb) imgs.push(c);
   const batches = []; for (let b = 0; b < imgs.length; b += 6) batches.push(imgs.slice(b, b + 6));
-  await pool(batches, 3, async (batch) => {
+  await runPool(batches, 3, async (batch) => {
     const check = await askJson(L, { stage: 'judge', effort: 'medium', maxTokens: 3000, images: [srcThumb, ...batch.map((c) => c.thumb)].filter(Boolean).map((data) => ({ data })),
       system: `Image 1 is the thumbnail of a video he pasted (it has a watermark). Images 2..N are thumbnails of candidate uploads, in the order listed. For each candidate say if it looks like the SAME footage: the same scene, place and camera view, not just the same person (a mugshot, a press photo or a different scene of the same person is "no"); and whether its picture has a channel watermark, logo bug, big text overlay or reaction box. Thumbnails can be custom; judge carefully and say "unsure" when unsure.
 Return JSON {"items":[{"n":2,"same_footage":"yes|no|unsure","watermark_or_overlay":"yes|no|unsure","note":"<=15 words"}]}`,

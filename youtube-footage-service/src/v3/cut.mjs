@@ -6,18 +6,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sh, sleep, mkdir, readJson, norm, CFG, REPLAY } from './lib.mjs';
 
-const LIMITS = { words: [20, 3], news: [8, 2], broll: [24, 6], visuals: [24, 6] }; // [clips, per video]
+const LIMITS = { words: [20, 3], news: [8, 2], broll: [32, 6], visuals: [32, 6] }; // [clips, per video]
 const REFS = '/lab/fixtures/refs';
 
-export async function ensureVideo(job, videoId) {
-  const vdir = mkdir(path.join(CFG.mediaCache, `v_${videoId}`)); const src = path.join(vdir, 'src.mp4');
-  if (fs.existsSync(src)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return src; }
+/**
+ * The whole video (720p) in the shared cache. headSec + totalSec: a video over 2 hours is not downloaded whole, only its first
+ * headSec seconds (head.mp4; a section from the middle stalls on YouTube, a section from the start works). A whole copy
+ * already in the cache always wins.
+ */
+export async function ensureVideo(job, videoId, { headSec = 0, totalSec = 0 } = {}) {
+  const vdir = mkdir(path.join(CFG.mediaCache, `v_${videoId}`)); const full = path.join(vdir, 'src.mp4'); const headF = path.join(vdir, 'head.mp4');
+  if (fs.existsSync(full)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return full; }
+  const head = headSec > 0 && totalSec > 2 * 3600;
+  if (head && fs.existsSync(headF)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return headF; }
+  const src = head ? headF : full;
   if (REPLAY) { job.L.add({ stage: 'download', kind: 'download', replayMiss: true }); return null; }
   job.L.check('download');
   await sleep(4000 + Math.random() * 8000); // pacing, same as v1/v2
   const t = Date.now();
   // cookies are optional (the service's own file, never the reel service's); PO tokens come from the service's own pot sidecar
-  await sh('yt-dlp', [...(fs.existsSync(CFG.cookies) ? ['--cookies', CFG.cookies] : []), '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--retries', '3',
+  await sh('yt-dlp', [...(fs.existsSync(CFG.cookies) ? ['--cookies', CFG.cookies] : []), '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--retries', '3', ...(head ? ['--download-sections', `*0-${headSec}`] : []),
     '-f', 'bv*[height<=720][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b', '--merge-output-format', 'mp4', '-o', src, `https://www.youtube.com/watch?v=${videoId}`], { timeoutMs: 40 * 60_000 });
   job.L.add({ stage: 'download', kind: 'download', seconds: (Date.now() - t) / 1000 });
   return src;
@@ -25,8 +33,10 @@ export async function ensureVideo(job, videoId) {
 
 /** reference photo folders that belong to the people of this case */
 export function refKeys(people) {
-  if (!fs.existsSync(REFS)) return [];
-  const have = fs.readdirSync(REFS);
+  // photo folders we shipped, plus people enrolled from photos uploaded on the People page (their embeddings live in refs.json)
+  let have = fs.existsSync(REFS) ? fs.readdirSync(REFS) : [];
+  try { const r = readJson('/lab/work/refs.json', {}); have = [...new Set([...have, ...Object.keys(r).filter((k) => r[k]?.length)])]; } catch {}
+  if (!have.length) return [];
   const want = new Set((people || []).flatMap((p) => [p.name, ...(p.aliases || [])]).map((n) => norm(n).replace(/ /g, '_')));
   return have.filter((k) => want.has(k));
 }
@@ -55,7 +65,7 @@ export async function cut(job, groupOut, research) {
     if ((perVideo[c.videoId] || 0) >= PER_VIDEO) { stats.perVideoLimit = (stats.perVideoLimit || 0) + 1; continue; }
     stats.tried++;
     let src;
-    try { src = await ensureVideo(job, c.videoId); } catch (e) { if (e.stop) throw e; stats.downloadFailed++; job.warn(`download failed ${c.videoId}: ${e.message.slice(0, 120)}`); continue; }
+    try { src = await ensureVideo(job, c.videoId, c.head ? { headSec: c.head, totalSec: 99999 } : {}); } catch (e) { if (e.stop) throw e; stats.downloadFailed++; job.warn(`download failed ${c.videoId}: ${e.message.slice(0, 120)}`); continue; }
     if (!src) { stats.notCached++; continue; }
     const pad = c.quote ? 0.5 : 0; const s = Math.max(0, c.start - pad), e = c.end + pad;
     const mp4 = path.join(clipDir, `${c.id}.mp4`);

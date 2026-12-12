@@ -54,7 +54,9 @@ def cmd_ref(person, paths):
             print('no face in', p); continue
         best = max(fs, key=lambda f: f['area'] * f['det'])
         refs[person].append(best['feat'].flatten().tolist()); n += 1
-    json.dump(refs, open(REFS, 'w'))
+    tmp = REFS + '.tmp'
+    json.dump(refs, open(tmp, 'w'))
+    os.replace(tmp, REFS)  # a job reading refs.json at the same moment never sees half a file
     print(person, 'refs now', len(refs[person]), 'added', n)
 
 
@@ -85,9 +87,22 @@ def cmd_scan(video, out, fps, only):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def cmd_unref(person, n):
+    # drop the last n embeddings of a person (the ones added from uploaded photos); shipped ones come first and stay
+    refs = load_refs()
+    if person in refs and n > 0:
+        refs[person] = refs[person][:max(0, len(refs[person]) - n)]
+        tmp = REFS + '.tmp'
+        json.dump(refs, open(tmp, 'w'))
+        os.replace(tmp, REFS)
+    print(person, 'refs now', len(refs.get(person, [])))
+
+
 if __name__ == '__main__':
     c = sys.argv[1]
-    if c == 'ref':
+    if c == 'unref':
+        cmd_unref(sys.argv[2], int(sys.argv[3]))
+    elif c == 'ref':
         cmd_ref(sys.argv[2], sys.argv[3:])
     elif c == 'scan':
         cmd_scan(sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5].split(',') if len(sys.argv) > 5 else None)
