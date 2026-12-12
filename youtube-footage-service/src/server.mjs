@@ -2,7 +2,11 @@
 //   POST /api/footage/internal/jobs        backend only (x-footage-key): queue a job, returns {jobId}
 //   GET  /api/footage/jobs?channelId=      Find Clips page: his asks on this channel, newest first (owner or admin)
 //   POST /api/footage/jobs {channelId,ask} Find Clips page: a new ask (owner or admin)
-//   GET  /api/footage/jobs/:id             the client's view (same login as the main app; owner or admin)
+//   GET  /api/footage/jobs/:id             the client's view (same login as the main app; owner or admin), with his marks
+//   DELETE /api/footage/jobs/:id           take an ask off his list (kept in Mongo, only hidden)
+//   POST /api/footage/jobs/:id/marks       {clipId, pick?, vote?, reason?}: star a clip, thumbs up/down (the feedback loop)
+//   GET  /api/footage/picks?channelId=     his starred clips across asks
+//   POST /api/footage/zip {items:[{jobId,clipId}]}  one zip of the chosen clips + sources.txt (same login)
 //   GET  /api/footage/files/:id/<file>?k=  clip / poster / loop file; k is a per-job signature (video tags cannot send a login)
 //   GET  /api/footage/health
 // The queue lives in Mongo youtube_ai.footage_jobs, so a restart resumes jobs (run.mjs skips finished steps).
@@ -12,6 +16,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { MongoClient, ObjectId } from 'mongodb';
 import { buildResult } from './result.mjs';
@@ -57,16 +62,19 @@ const STEP_TEXT = {
 };
 
 // ---------- Mongo ----------
-let db, jobs, users, channels;
+let db, jobs, users, channels, marks;
 async function connect() {
   const client = await MongoClient.connect(C.mongoUrl, { serverSelectionTimeoutMS: 10_000 });
   db = client.db(C.dbName);
   jobs = db.collection('footage_jobs');
   users = db.collection('users');
   channels = db.collection('channels');
+  marks = db.collection('footage_marks');
   await jobs.createIndex({ status: 1, createdAt: 1 });
   await jobs.createIndex({ threadId: 1, createdAt: -1 });
   await jobs.createIndex({ channelId: 1, createdAt: -1 });
+  await marks.createIndex({ userId: 1, jobId: 1, clipId: 1 }, { unique: true });
+  await marks.createIndex({ channelId: 1, userId: 1, pick: 1 });
 }
 
 // ---------- auth ----------
@@ -128,7 +136,9 @@ async function queueJob({ ask, context = null, type = null, userId = null, chann
 function liveStatus(id) {
   const st = readJson(path.join(jobDir(id), 'status.json'));
   const type = readJson(path.join(jobDir(id), 'research.json'))?.type || null;
-  return { step: st?.step || null, type };
+  // the engine's own progress words ("scanned 6/12 videos, 15 shots"): plain enough for the client, never an error
+  const detail = st?.progress && st.progress !== 'starting' && !/error|fail|warn/i.test(st.progress) ? String(st.progress).slice(0, 90) : null;
+  return { step: st?.step || null, type, detail };
 }
 
 function view(job) {
@@ -136,7 +146,7 @@ function view(job) {
   const base = { id: job._id, status: job.status, createdAt: job.createdAt, finishedAt: job.finishedAt || null, ask: job.ask };
   if (job.status === 'queued' || job.status === 'running') {
     const live = job.status === 'running' ? liveStatus(job._id) : { step: null, type: job.type || null };
-    return { ...base, status: 'working', step: live.step, stepText: live.step ? STEP_TEXT[live.step] || 'Working' : 'Waiting to start', type: live.type || job.type || null };
+    return { ...base, status: 'working', step: live.step, stepText: live.step ? STEP_TEXT[live.step] || 'Working' : 'Waiting to start', detail: live.detail || null, type: live.type || job.type || null };
   }
   const r = job.result;
   if (job.status === 'done' && r && r.shown > 0) {
@@ -258,6 +268,55 @@ async function body(req, max = 200_000) {
   return s ? JSON.parse(s) : {};
 }
 
+const TYPES = ['words', 'news', 'broll', 'visuals', 'original'];
+const mmss = (t) => { t = Math.max(0, Math.round(t)); return `${Math.floor(t / 60)}-${String(t % 60).padStart(2, '0')}`; };
+
+/** The signed view of a clip of a finished job (same shape the page gets), or null. */
+function clipOf(job, clipId) {
+  if (!job || job.expired || job.status !== 'done') return null;
+  const v = view(job);
+  for (const sec of v.sections || []) for (const c of sec.clips) if (c.id === clipId) return c;
+  return null;
+}
+
+/** Streams a store-only zip (mp4 is already compressed): no temp file, no dependency. Files up to 4 GB each. */
+async function sendZip(res, files, zipName) {
+  res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${zipName}"`, 'Cache-Control': 'no-store' });
+  let offset = 0;
+  const write = async (buf) => { offset += buf.length; if (!res.write(buf)) await new Promise((r) => res.once('drain', r)); };
+  const d = new Date();
+  const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const central = [];
+  for (const f of files) {
+    const name = Buffer.from(f.name, 'utf8');
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(0x0808, 6); head.writeUInt16LE(0, 8);
+    head.writeUInt16LE(dosTime, 10); head.writeUInt16LE(dosDate, 12); head.writeUInt16LE(name.length, 26);
+    const at = offset;
+    await write(head); await write(name);
+    let crc = 0; let size = 0;
+    if (f.buffer) { crc = zlib.crc32(f.buffer); size = f.buffer.length; await write(f.buffer); }
+    else for await (const chunk of fs.createReadStream(f.path)) { crc = zlib.crc32(chunk, crc); size += chunk.length; await write(chunk); }
+    const desc = Buffer.alloc(16);
+    desc.writeUInt32LE(0x08074b50, 0); desc.writeUInt32LE(crc, 4); desc.writeUInt32LE(size, 8); desc.writeUInt32LE(size, 12);
+    await write(desc);
+    central.push({ name, crc, size, at });
+  }
+  const cdStart = offset;
+  for (const c of central) {
+    const h = Buffer.alloc(46);
+    h.writeUInt32LE(0x02014b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(20, 6); h.writeUInt16LE(0x0808, 8); h.writeUInt16LE(0, 10);
+    h.writeUInt16LE(dosTime, 12); h.writeUInt16LE(dosDate, 14); h.writeUInt32LE(c.crc, 16); h.writeUInt32LE(c.size, 20); h.writeUInt32LE(c.size, 24);
+    h.writeUInt16LE(c.name.length, 28); h.writeUInt32LE(c.at, 42);
+    await write(h); await write(c.name);
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(central.length, 8); end.writeUInt16LE(central.length, 10);
+  end.writeUInt32LE(offset - cdStart, 12); end.writeUInt32LE(cdStart, 16);
+  res.end(end);
+}
+
 function sendFile(req, res, file, name, download) {
   const stat = fs.statSync(file);
   const type = file.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg';
@@ -286,7 +345,7 @@ async function handle(req, res) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, DELETE, OPTIONS');
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (p === '/api/footage/health') {
@@ -311,8 +370,8 @@ async function handle(req, res) {
       const channelId = url.searchParams.get('channelId');
       const denied = await ownsChannel(user, channelId);
       if (denied) return send(res, denied, { message: 'not yours' });
-      const list = await jobs.find({ channelId: String(channelId) }).sort({ createdAt: -1 }).limit(60).toArray();
-      return send(res, 200, { enabled: C.enabled, jobs: list.map((j) => { const v = view(j); return { id: v.id, ask: v.ask, status: v.status, stepText: v.stepText || null, type: v.type || null, shown: v.shown || 0, strong: v.strong || 0, createdAt: v.createdAt, finishedAt: v.finishedAt }; }) });
+      const list = await jobs.find({ channelId: String(channelId), hidden: { $ne: true } }).sort({ createdAt: -1 }).limit(100).toArray();
+      return send(res, 200, { enabled: C.enabled, jobs: list.map((j) => { const v = view(j); return { id: v.id, ask: v.ask, status: v.status, stepText: v.stepText || null, detail: v.detail || null, type: v.type || null, shown: v.shown || 0, strong: v.strong || 0, createdAt: v.createdAt, finishedAt: v.finishedAt }; }) });
     }
     if (req.method === 'POST') {
       const b = await body(req);
@@ -321,7 +380,7 @@ async function handle(req, res) {
       if (!C.enabled) return send(res, 503, { message: 'Finding clips is paused right now. Try again later.' });
       const ask = String(b.ask || '').trim().slice(0, 4000);
       if (ask.length < 3) return send(res, 400, { message: 'Tell it what clips you need.' });
-      const q = await queueJob({ ask, userId: user._id, channelId: b.channelId, source: 'clips-page' });
+      const q = await queueJob({ ask, type: TYPES.includes(b.type) ? b.type : null, userId: user._id, channelId: b.channelId, source: 'clips-page' });
       return send(res, q.existing ? 200 : 201, view(await jobs.findOne({ _id: q.id })));
     }
   }
@@ -331,9 +390,89 @@ async function handle(req, res) {
     if (!ID_RE.test(m[1])) return send(res, 404, { message: 'not found' });
     const job = await jobs.findOne({ _id: m[1] });
     if (!job) return send(res, 404, { message: 'not found' });
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    const denied = await ownsChannel(user, job.channelId);
+    if (denied) return send(res, denied, { message: 'not yours' });
+    const mine = await marks.find({ userId: String(user._id), jobId: job._id }).toArray();
+    return send(res, 200, { ...view(job), marks: Object.fromEntries(mine.map((x) => [x.clipId, { pick: !!x.pick, vote: x.vote || null, reason: x.reason || null }])) });
+  }
+  if (m && req.method === 'DELETE') {
+    if (!ID_RE.test(m[1])) return send(res, 404, { message: 'not found' });
+    const job = await jobs.findOne({ _id: m[1] });
+    if (!job) return send(res, 404, { message: 'not found' });
     const denied = await canSee(req, job);
     if (denied) return send(res, denied, { message: denied === 401 ? 'login' : 'not yours' });
-    return send(res, 200, view(job));
+    await jobs.updateOne({ _id: job._id }, { $set: { hidden: true, hiddenAt: new Date() } });
+    return send(res, 200, { ok: true });
+  }
+
+  // star / thumbs on one clip (the feedback the developer reads to improve the finder)
+  m = /^\/api\/footage\/jobs\/([^/]+)\/marks$/.exec(p);
+  if (m && req.method === 'POST') {
+    if (!ID_RE.test(m[1])) return send(res, 404, { message: 'not found' });
+    const job = await jobs.findOne({ _id: m[1] });
+    if (!job) return send(res, 404, { message: 'not found' });
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    const denied = await ownsChannel(user, job.channelId);
+    if (denied) return send(res, denied, { message: 'not yours' });
+    const b = await body(req);
+    const clipId = String(b.clipId || '');
+    if (!/^[a-z0-9_]{2,12}$/.test(clipId) || !clipOf(job, clipId)) return send(res, 404, { message: 'no such clip' });
+    const set = { channelId: job.channelId, updatedAt: new Date() };
+    if (typeof b.pick === 'boolean') set.pick = b.pick;
+    if (b.vote === 'up' || b.vote === 'down' || b.vote === null) set.vote = b.vote;
+    if (typeof b.reason === 'string') set.reason = b.reason.slice(0, 80);
+    if (b.vote !== 'down' && b.vote !== undefined) set.reason = null;
+    await marks.updateOne({ userId: String(user._id), jobId: job._id, clipId }, { $set: set, $setOnInsert: { createdAt: new Date(), type: job.result?.type || null } }, { upsert: true });
+    return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/footage/picks' && req.method === 'GET') {
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    const channelId = url.searchParams.get('channelId');
+    const denied = await ownsChannel(user, channelId);
+    if (denied) return send(res, denied, { message: 'not yours' });
+    const picked = await marks.find({ userId: String(user._id), channelId: String(channelId), pick: true }).sort({ updatedAt: -1 }).limit(200).toArray();
+    const jobsById = new Map((await jobs.find({ _id: { $in: [...new Set(picked.map((x) => x.jobId))] } }).toArray()).map((j) => [j._id, j]));
+    const out = [];
+    for (const x of picked) { const j = jobsById.get(x.jobId); const clip = clipOf(j, x.clipId); if (clip) out.push({ jobId: x.jobId, ask: j.ask, clip }); }
+    return send(res, 200, { picks: out });
+  }
+
+  // one zip of chosen clips (from one or several asks): the files + sources.txt with the YouTube links
+  if (p === '/api/footage/zip' && req.method === 'POST') {
+    const user = await whoIs(req);
+    if (user === 401) return send(res, 401, { message: 'login' });
+    const b = await body(req);
+    const items = (Array.isArray(b.items) ? b.items : []).slice(0, 40);
+    if (!items.length) return send(res, 400, { message: 'Choose at least one clip.' });
+    const files = []; const lines = []; const used = new Set(); let total = 0;
+    const cache = new Map();
+    for (const it of items) {
+      const id = String(it.jobId || '');
+      if (!ID_RE.test(id)) continue;
+      if (!cache.has(id)) cache.set(id, await jobs.findOne({ _id: id }));
+      const job = cache.get(id);
+      if (!job || (await ownsChannel(user, job.channelId))) continue;
+      const clip = clipOf(job, String(it.clipId || ''));
+      const rel = clip && (job.result?.sections || []).flatMap((s) => s.clips).find((c) => c.id === clip.id)?.file;
+      if (!rel || !FILE_RE.test(rel)) continue;
+      const file = path.join(jobDir(id), rel);
+      if (!fs.existsSync(file)) continue;
+      total += fs.statSync(file).size;
+      let name = `${String(files.length + 1).padStart(2, '0')}-${safeName(clip.title).slice(0, 45)}-${mmss(clip.start)}.mp4`;
+      while (used.has(name)) name = '1' + name;
+      used.add(name);
+      files.push({ name, path: file });
+      lines.push(`${name}\n  ${clip.title} (${clip.channel}, ${clip.age})\n  ${clip.link}\n`);
+    }
+    if (!files.length) return send(res, 404, { message: 'Those clips are no longer available.' });
+    if (total > 1.5e9) return send(res, 413, { message: 'That is too much to zip at once. Choose fewer clips.' });
+    files.push({ name: 'sources.txt', buffer: Buffer.from(`Where each clip comes from (credit the channel when you use it):\n\n${lines.join('\n')}`, 'utf8') });
+    return sendZip(res, files, `clips-${new Date().toISOString().slice(0, 10)}.zip`);
   }
 
   m = /^\/api\/footage\/files\/([^/]+)\/(.+)$/.exec(p);

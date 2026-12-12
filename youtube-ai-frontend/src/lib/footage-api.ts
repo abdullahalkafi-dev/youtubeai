@@ -19,7 +19,12 @@ export interface FootageClip {
   quote: string | null
   speaker: string | null
   what: string | null
+  /** The finder's one line on why this clip fits (broll, visuals). */
+  why?: string | null
   strength: 'strong' | 'maybe'
+  /** Person footage: how we know it is him. face = face matched, caption = name on screen or in the words, title = only the video title says so. */
+  identity?: 'face' | 'caption' | 'title' | null
+  logo?: boolean
   copies: number
   sensitive: boolean
   /** YouTube link that opens at the moment the clip starts. */
@@ -38,6 +43,12 @@ export interface FootageOriginal {
   note: string | null
 }
 
+export interface ClipMark {
+  pick: boolean
+  vote: 'up' | 'down' | null
+  reason: string | null
+}
+
 export interface FootageJobView {
   id: string
   status: 'working' | 'done' | 'empty'
@@ -47,6 +58,10 @@ export interface FootageJobView {
   finishedAt: string | null
   step?: string | null
   stepText?: string
+  /** What the finder is doing right now, in plain words (e.g. "scanned 6/12 videos, 15 shots"). */
+  detail?: string | null
+  /** The signed-in user's stars and thumbs on this ask's clips. */
+  marks?: Record<string, ClipMark>
   lead?: string
   note?: string | null
   expired?: boolean
@@ -86,6 +101,7 @@ export interface FootageAskRow {
   ask: string
   status: 'working' | 'done' | 'empty'
   stepText: string | null
+  detail?: string | null
   type: FootageType | null
   shown: number
   strong: number
@@ -93,7 +109,7 @@ export interface FootageAskRow {
   finishedAt: string | null
 }
 
-async function footageRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function footageRequest<T>(path: string, init: RequestInit = {}, timeoutMs = 20000): Promise<T> {
   const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
   const res = await fetch(`${getApiBaseUrl()}/api/footage${path}`, {
     ...init,
@@ -102,7 +118,7 @@ async function footageRequest<T>(path: string, init: RequestInit = {}): Promise<
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     cache: 'no-store',
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
@@ -117,6 +133,39 @@ async function footageRequest<T>(path: string, init: RequestInit = {}): Promise<
 export const footageApi = {
   list: (channelId: string) =>
     footageRequest<{ enabled: boolean; jobs: FootageAskRow[] }>(`/jobs?channelId=${encodeURIComponent(channelId)}`),
-  ask: (channelId: string, ask: string) =>
-    footageRequest<FootageJobView>('/jobs', { method: 'POST', body: JSON.stringify({ channelId, ask }) }),
+  ask: (channelId: string, ask: string, type?: FootageType | null) =>
+    footageRequest<FootageJobView>('/jobs', { method: 'POST', body: JSON.stringify({ channelId, ask, ...(type ? { type } : {}) }) }),
+  /** Takes an ask off his list (the data stays on our side). */
+  hide: (jobId: string) => footageRequest<{ ok: boolean }>(`/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }),
+  /** Star a clip and/or thumbs up/down with a reason: the day-by-day feedback for the finder. */
+  mark: (jobId: string, clipId: string, patch: { pick?: boolean; vote?: 'up' | 'down' | null; reason?: string }) =>
+    footageRequest<{ ok: boolean }>(`/jobs/${encodeURIComponent(jobId)}/marks`, { method: 'POST', body: JSON.stringify({ clipId, ...patch }) }),
+  picks: (channelId: string) =>
+    footageRequest<{ picks: Array<{ jobId: string; ask: string; clip: FootageClip }> }>(`/picks?channelId=${encodeURIComponent(channelId)}`),
+}
+
+/** Downloads the chosen clips as one zip (with a sources.txt that lists where each clip comes from). */
+export async function downloadClipsZip(items: Array<{ jobId: string; clipId: string }>): Promise<void> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null
+  const res = await fetch(`${getApiBaseUrl()}/api/footage/zip`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ items }),
+    signal: AbortSignal.timeout(300000),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    const err = new FootageRequestError(res.status)
+    if (data?.message && res.status !== 401 && res.status !== 403) err.message = String(data.message)
+    throw err
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `clips-${new Date().toISOString().slice(0, 10)}.zip`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
 }

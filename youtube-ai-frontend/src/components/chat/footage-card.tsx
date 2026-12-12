@@ -1,9 +1,19 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { Download, ExternalLink, Film, Loader2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Download, ExternalLink, Film, Loader2, Star, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { FootageClip, FootageJobView, FootageRequestError, footageFileUrl, getFootageJob } from '@/lib/footage-api'
+import {
+  ClipMark,
+  FootageClip,
+  FootageJobView,
+  FootageRequestError,
+  downloadClipsZip,
+  footageApi,
+  footageFileUrl,
+  getFootageJob,
+} from '@/lib/footage-api'
 
 const HEADINGS: Record<string, string> = {
   words: 'Clips of them talking',
@@ -12,7 +22,17 @@ const HEADINGS: Record<string, string> = {
   visuals: 'Background footage',
   original: 'Original upload',
 }
+/** How long each kind of ask usually takes, so the wait is never a surprise. */
+export const USUAL_TIME: Record<string, string> = {
+  news: 'about 5 minutes',
+  words: 'about 25 minutes',
+  broll: '20 to 30 minutes',
+  visuals: '15 to 20 minutes',
+  original: 'about a minute',
+}
 const FIRST_SHOWN = 8
+const NO_MARK: ClipMark = { pick: false, vote: null, reason: null }
+const DOWN_REASONS = ['Wrong person', 'Bad picture', 'Not what I asked']
 
 const mmss = (s: number) => {
   s = Math.max(0, Math.round(s))
@@ -22,13 +42,15 @@ const mmss = (s: number) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`
 }
 
-function Tag({ children, tone = 'plain' }: { children: React.ReactNode; tone?: 'ok' | 'warn' | 'plain' }) {
+function Tag({ children, tone = 'plain', title }: { children: React.ReactNode; tone?: 'ok' | 'warn' | 'plain' | 'red'; title?: string }) {
   return (
     <span
+      title={title}
       className={cn(
         'inline-block rounded-full px-2 py-0.5 text-[11px] font-medium',
         tone === 'ok' && 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300',
         tone === 'warn' && 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300',
+        tone === 'red' && 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
         tone === 'plain' && 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300',
       )}
     >
@@ -37,8 +59,9 @@ function Tag({ children, tone = 'plain' }: { children: React.ReactNode; tone?: '
   )
 }
 
-function ClipCard({ clip }: { clip: FootageClip }) {
+function ClipCard({ clip, mark, onMark }: { clip: FootageClip; mark: ClipMark; onMark: (patch: Partial<ClipMark>) => void }) {
   const src = footageFileUrl(clip.file)
+  const strong = clip.strength === 'strong'
   return (
     <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-950/40 p-2 min-w-0">
       {src ? (
@@ -55,29 +78,58 @@ function ClipCard({ clip }: { clip: FootageClip }) {
           The cut clip was cleared after 30 days. The YouTube link below still opens at the moment.
         </div>
       )}
-      <a
-        href={clip.link}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-1.5 block text-[13px] font-semibold leading-snug text-gray-900 dark:text-gray-100 hover:text-indigo-600 dark:hover:text-indigo-400 line-clamp-2"
-      >
-        {clip.title}
-      </a>
+      <div className="mt-1.5 flex items-start gap-1.5">
+        <a
+          href={clip.link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex-1 min-w-0 text-[13px] font-semibold leading-snug text-gray-900 dark:text-gray-100 hover:text-indigo-600 dark:hover:text-indigo-400 line-clamp-2"
+        >
+          {clip.title}
+        </a>
+        <button
+          onClick={() => onMark({ pick: !mark.pick })}
+          title={mark.pick ? 'Remove from My picks' : 'Add to My picks'}
+          className={cn('shrink-0 p-0.5 rounded', mark.pick ? 'text-amber-500' : 'text-gray-400 hover:text-amber-500')}
+        >
+          <Star className={cn('w-4 h-4', mark.pick && 'fill-current')} />
+        </button>
+      </div>
       <div className="text-[11.5px] text-gray-500 dark:text-gray-400">
-        {[clip.channel, clip.age, `${mmss(clip.start)}–${mmss(clip.end)}`].filter(Boolean).join(' · ')}
+        {[clip.channel, clip.age, `${mmss(clip.start)}–${mmss(clip.end)} (${clip.seconds}s)`].filter(Boolean).join(' · ')}
       </div>
       {clip.quote ? (
         <p className="mt-1 border-l-2 border-gray-200 dark:border-gray-700 pl-2 text-[12.5px] text-gray-700 dark:text-gray-300">
           “{clip.quote}”{clip.speaker ? <span className="text-gray-500"> — {clip.speaker}</span> : null}
         </p>
-      ) : clip.what ? (
-        <p className="mt-1 border-l-2 border-gray-200 dark:border-gray-700 pl-2 text-[12.5px] text-gray-700 dark:text-gray-300">{clip.what}</p>
+      ) : clip.what || clip.why ? (
+        <p className="mt-1 border-l-2 border-gray-200 dark:border-gray-700 pl-2 text-[12.5px] text-gray-700 dark:text-gray-300">{clip.what || clip.why}</p>
       ) : null}
       <div className="mt-1.5 flex flex-wrap items-center gap-1">
-        <Tag tone={clip.strength === 'strong' ? 'ok' : 'warn'}>{clip.strength === 'strong' ? 'strong' : 'maybe'}</Tag>
-        {clip.sensitive && <Tag tone="warn">sensitive</Tag>}
+        <Tag tone={strong ? 'ok' : 'warn'} title={strong ? 'The finder is confident this is what you asked for' : 'Close, but check it before you use it'}>
+          {strong ? 'Best match' : 'Check this one'}
+        </Tag>
+        {clip.identity === 'face' && <Tag tone="ok">Face matched</Tag>}
+        {clip.identity === 'caption' && <Tag tone="ok">Name on screen</Tag>}
+        {clip.identity === 'title' && <Tag tone="warn" title="Nothing on screen names him; only the video title does">Matches the title only</Tag>}
+        {clip.sensitive && <Tag tone="red" title="Shows or describes violence or abuse. YouTube may limit videos that use it.">Sensitive</Tag>}
+        {clip.logo && <Tag title="A channel logo or watermark covers part of the picture">Has a logo</Tag>}
         {clip.copies > 0 && <Tag>also in {clip.copies} other upload{clip.copies > 1 ? 's' : ''}</Tag>}
-        <span className="ml-auto flex items-center gap-2">
+        <span className="ml-auto flex items-center gap-1.5">
+          <button
+            onClick={() => onMark({ vote: mark.vote === 'up' ? null : 'up' })}
+            title="Good clip"
+            className={cn('p-0.5 rounded', mark.vote === 'up' ? 'text-emerald-600' : 'text-gray-400 hover:text-emerald-600')}
+          >
+            <ThumbsUp className={cn('w-3.5 h-3.5', mark.vote === 'up' && 'fill-current')} />
+          </button>
+          <button
+            onClick={() => onMark({ vote: mark.vote === 'down' ? null : 'down', reason: undefined })}
+            title="Not right"
+            className={cn('p-0.5 rounded', mark.vote === 'down' ? 'text-red-600' : 'text-gray-400 hover:text-red-600')}
+          >
+            <ThumbsDown className={cn('w-3.5 h-3.5', mark.vote === 'down' && 'fill-current')} />
+          </button>
           <a href={clip.link} target="_blank" rel="noopener noreferrer" title="Open on YouTube" className="text-gray-500 hover:text-indigo-600">
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
@@ -88,19 +140,57 @@ function ClipCard({ clip }: { clip: FootageClip }) {
           )}
         </span>
       </div>
+      {mark.vote === 'down' && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11.5px] text-gray-500">
+          <span>What was wrong?</span>
+          {DOWN_REASONS.map((r) => (
+            <button
+              key={r}
+              onClick={() => onMark({ vote: 'down', reason: r })}
+              className={cn(
+                'rounded-full border px-2 py-0.5',
+                mark.reason === r
+                  ? 'border-red-300 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                  : 'border-gray-200 dark:border-gray-700 hover:border-red-300',
+              )}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
 
+/** Re-renders every `ms` so "started 3 minutes ago" stays true while he watches. */
+function useNow(ms: number) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms)
+    return () => clearInterval(t)
+  }, [ms])
+  return now
+}
+
+const minutesAgo = (iso: string, now: number) => Math.max(0, Math.round((now - new Date(iso).getTime()) / 60000))
+
 /**
- * Real clips cut for this reply by the footage service. Shows progress while the job runs (it keeps running if the
- * client leaves), then the clips. Problems never show here: a job that found nothing just says so calmly.
+ * Real clips cut for one ask by the footage service (the Find Clips page, or the chat reply when chat jobs are on).
+ * Shows progress while the job runs (it keeps running if the client leaves), then the clips. Problems never show
+ * here: a job that found nothing just says so calmly.
  */
 export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 'chat' | 'page' }) {
   const [job, setJob] = useState<FootageJobView | null>(null)
   const [hidden, setHidden] = useState(false)
   const [showAll, setShowAll] = useState(false)
+  const [showCheck, setShowCheck] = useState<boolean | null>(null)
+  const [sort, setSort] = useState<'best' | 'short' | 'long'>('best')
+  const [source, setSource] = useState('')
+  const [marks, setMarks] = useState<Record<string, ClipMark>>({})
+  const [zipping, setZipping] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const now = useNow(20000)
 
   useEffect(() => {
     let alive = true
@@ -110,6 +200,7 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
         const j = await getFootageJob(jobId)
         if (!alive) return
         setJob(j)
+        if (j.marks) setMarks((m) => ({ ...j.marks, ...m }))
         if (j.status === 'working') timer.current = setTimeout(load, 10000)
       } catch (err) {
         if (!alive) return
@@ -128,8 +219,53 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
     }
   }, [jobId])
 
+  const allClips = useMemo(() => (job?.sections || []).flatMap((s) => s.clips), [job])
+  const strongCount = allClips.filter((c) => c.strength === 'strong').length
+  const checkCount = allClips.length - strongCount
+  const sources = useMemo(() => [...new Set(allClips.map((c) => c.channel).filter(Boolean))].sort(), [allClips])
+  // the "check this one" group stays closed when there are best matches; with none at all he sees them straight away
+  const checkOpen = showCheck ?? strongCount === 0
+
+  const visible = (clips: FootageClip[]) => {
+    let out = clips.filter((c) => (checkOpen ? true : c.strength === 'strong'))
+    if (source) out = out.filter((c) => c.channel === source)
+    if (sort === 'short') out = [...out].sort((a, b) => a.seconds - b.seconds)
+    if (sort === 'long') out = [...out].sort((a, b) => b.seconds - a.seconds)
+    return out
+  }
+
+  const onMark = (clip: FootageClip, patch: Partial<ClipMark>) => {
+    const before = marks[clip.id] || NO_MARK
+    const next = { ...before, ...patch, reason: patch.reason !== undefined ? patch.reason : patch.vote !== undefined ? null : before.reason }
+    setMarks((m) => ({ ...m, [clip.id]: next }))
+    footageApi
+      .mark(jobId, clip.id, { pick: patch.pick, vote: patch.vote, reason: patch.reason ?? undefined })
+      .then(() => {
+        if (patch.pick !== undefined) window.dispatchEvent(new Event('footage-marks'))
+      })
+      .catch(() => {
+        setMarks((m) => ({ ...m, [clip.id]: before }))
+        toast.error('That did not save. Please try again.')
+      })
+  }
+
+  const zip = async (clips: FootageClip[]) => {
+    const items = clips.filter((c) => c.file).map((c) => ({ jobId, clipId: c.id }))
+    if (!items.length || zipping) return
+    setZipping(true)
+    try {
+      await downloadClipsZip(items)
+    } catch (err) {
+      toast.error(err instanceof FootageRequestError && err.message && !/^footage \d+$/.test(err.message) ? err.message : 'The zip did not download. Please try again.')
+    } finally {
+      setZipping(false)
+    }
+  }
+
   if (hidden) return null
   const heading = (job?.type && HEADINGS[job.type]) || 'Real clips'
+  const pickedHere = allClips.filter((c) => marks[c.id]?.pick)
+  const bestWithFile = allClips.filter((c) => c.strength === 'strong' && c.file)
 
   return (
     <div className="mt-4 rounded-2xl border border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 p-3" data-footage-job={jobId}>
@@ -148,8 +284,11 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
           <Loader2 className="w-4 h-4 mt-0.5 animate-spin text-indigo-500 shrink-0" />
           <div>
             <div className="font-medium">{job?.stepText || 'Starting'}…</div>
+            {job?.detail && <div className="text-xs text-gray-500">{job.detail}</div>}
             <div className="text-xs text-gray-500">
-              Finding and cutting real clips takes a few minutes. You can leave this {where}; they will be here when you come back.
+              {job ? `Started ${minutesAgo(job.createdAt, now) < 1 ? 'just now' : `${minutesAgo(job.createdAt, now)} min ago`} · ` : ''}
+              {job?.type && USUAL_TIME[job.type] ? `this kind of ask usually takes ${USUAL_TIME[job.type]}. ` : 'Usually a few minutes to half an hour, depending on the ask. '}
+              You can leave this {where}; they will be here when you come back.
             </div>
           </div>
         </div>
@@ -216,37 +355,92 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
               </div>
             </div>
           ) : (
-            (() => {
-              let budget = showAll ? Infinity : FIRST_SHOWN
-              const total = (job.sections || []).reduce((n, s) => n + s.clips.length, 0)
-              return (
-                <>
-                  {(job.sections || []).map((s, i) => {
-                    if (budget <= 0) return null
-                    const clips = s.clips.slice(0, budget)
-                    budget -= clips.length
-                    return (
-                      <div key={i}>
-                        {(job.sections || []).length > 1 || job.loop ? (
-                          <div className="text-[13px] font-semibold text-gray-900 dark:text-gray-100">{s.title}</div>
-                        ) : null}
-                        {s.sub && <div className="text-xs text-gray-500 mb-1">{s.sub}</div>}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
-                          {clips.map((c) => (
-                            <ClipCard key={c.id} clip={c} />
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  })}
-                  {!showAll && total > FIRST_SHOWN && (
-                    <button onClick={() => setShowAll(true)} className="text-xs font-medium text-indigo-600 hover:underline">
-                      Show all {total} clips
+            <>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-gray-500">
+                <span>
+                  <strong className="text-gray-800 dark:text-gray-200">{strongCount}</strong> best match{strongCount === 1 ? '' : 'es'}
+                  {checkCount > 0 && ` · ${checkCount} to check`}
+                </span>
+                <select
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as 'best' | 'short' | 'long')}
+                  className="rounded-md border border-gray-200 dark:border-gray-700 bg-transparent px-1.5 py-0.5"
+                  aria-label="Sort clips"
+                >
+                  <option value="best">Best match first</option>
+                  <option value="short">Shortest first</option>
+                  <option value="long">Longest first</option>
+                </select>
+                {sources.length >= 3 && (
+                  <select
+                    value={source}
+                    onChange={(e) => setSource(e.target.value)}
+                    className="rounded-md border border-gray-200 dark:border-gray-700 bg-transparent px-1.5 py-0.5 max-w-[11rem]"
+                    aria-label="Filter by source"
+                  >
+                    <option value="">All sources</option>
+                    {sources.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <span className="ml-auto flex items-center gap-3">
+                  {pickedHere.length > 0 && (
+                    <button onClick={() => zip(pickedHere)} disabled={zipping} className="inline-flex items-center gap-1 text-indigo-600 hover:underline disabled:opacity-50">
+                      <Star className="w-3.5 h-3.5 fill-current" /> Download my {pickedHere.length} pick{pickedHere.length === 1 ? '' : 's'} (zip)
                     </button>
                   )}
-                </>
-              )
-            })()
+                  {bestWithFile.length > 0 && (
+                    <button onClick={() => zip(bestWithFile)} disabled={zipping} className="inline-flex items-center gap-1 text-indigo-600 hover:underline disabled:opacity-50">
+                      {zipping ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />} All best matches (zip)
+                    </button>
+                  )}
+                </span>
+              </div>
+
+              {(() => {
+                let budget = showAll ? Infinity : FIRST_SHOWN
+                const sections = (job.sections || []).map((s) => ({ ...s, clips: visible(s.clips) })).filter((s) => s.clips.length)
+                const total = sections.reduce((n, s) => n + s.clips.length, 0)
+                return (
+                  <>
+                    {sections.map((s, i) => {
+                      if (budget <= 0) return null
+                      const clips = s.clips.slice(0, budget)
+                      budget -= clips.length
+                      return (
+                        <div key={i}>
+                          {sections.length > 1 || job.loop ? (
+                            <div className="text-[13px] font-semibold text-gray-900 dark:text-gray-100">{s.title}</div>
+                          ) : null}
+                          {s.sub && <div className="text-xs text-gray-500 mb-1">{s.sub}</div>}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-1">
+                            {clips.map((c) => (
+                              <ClipCard key={c.id} clip={c} mark={marks[c.id] || NO_MARK} onMark={(patch) => onMark(c, patch)} />
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    })}
+                    {!showAll && total > FIRST_SHOWN && (
+                      <button onClick={() => setShowAll(true)} className="text-xs font-medium text-indigo-600 hover:underline">
+                        Show all {total} clips
+                      </button>
+                    )}
+                    {total === 0 && (
+                      <p className="text-[13px] text-gray-500">{source ? 'No clips from this source.' : 'No best matches yet.'}</p>
+                    )}
+                  </>
+                )
+              })()}
+              {checkCount > 0 && strongCount > 0 && (
+                <button onClick={() => setShowCheck(!checkOpen)} className="text-xs font-medium text-indigo-600 hover:underline">
+                  {checkOpen ? 'Hide the clips to check' : `Show ${checkCount} more to check (close, but not sure)`}
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

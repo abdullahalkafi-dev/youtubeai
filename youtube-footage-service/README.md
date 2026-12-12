@@ -26,12 +26,18 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 
 - `POST /api/footage/internal/jobs` (header `x-footage-key`; backend only): `{ask, context, channelId, threadId}` -> `{jobId}`.
   The same ask in the same chat within 3 minutes returns the same job.
-- `GET /api/footage/jobs?channelId=` (main app login; channel owner or admin): the Find Clips list, newest 60 asks
-  (`id, ask, status, stepText, type, shown, strong, createdAt, finishedAt`) + `enabled`.
-- `POST /api/footage/jobs` `{channelId, ask}` (same login): a new ask from the Find Clips page (`source: clips-page`).
+- `GET /api/footage/jobs?channelId=` (main app login; channel owner or admin): the Find Clips list, newest 100 asks
+  (hidden ones left out; `id, ask, status, stepText, detail, type, shown, strong, createdAt, finishedAt`) + `enabled`.
+- `POST /api/footage/jobs` `{channelId, ask, type?}` (same login; `type` = words|news|broll|visuals|original when he picked a button): a new ask from the Find Clips page (`source: clips-page`).
   The same ask on the same channel within 3 minutes returns the same job. 503 when `FOOTAGE_ENABLED=false`.
   No daily cap, on purpose (he sometimes needs several asks in a row).
-- `GET /api/footage/jobs/:id` (main app login; channel owner or admin): `working` (+ step text), `done` (clips) or `empty`.
+- `GET /api/footage/jobs/:id` (main app login; channel owner or admin): `working` (+ step text and `detail`), `done` (clips) or `empty`, plus his `marks`.
+- `DELETE /api/footage/jobs/:id`: takes the ask off his list (`hidden: true`; the data stays).
+- `POST /api/footage/jobs/:id/marks` `{clipId, pick?, vote?: 'up'|'down'|null, reason?}`: star / thumbs. Stored in `footage_marks`
+  (`userId, jobId, clipId, pick, vote, reason, type`): **this is the feedback to read when tuning the finder.**
+- `GET /api/footage/picks?channelId=`: his starred clips across asks.
+- `POST /api/footage/zip` `{items:[{jobId, clipId}]}` (up to 40, same login): one store-only zip streamed with a `sources.txt`
+  (title, channel and YouTube link of each clip).
 - `GET /api/footage/files/:id/<clips/x.mp4|clips/x_f1.jpg|loop/loop.mp4>?k=...[&dl=1]`: files, signed per job (video tags
   cannot send a login). Range requests work.
 - `GET /api/footage/health`
@@ -48,6 +54,16 @@ Model cost (GLM via OpenRouter) is about $0.002-0.05 per job.
 - Secrets: `youtube-footage-service/.env.prod` on the server (not in git; master copy `/opt/footage-service/env.prod`):
   `TRANSCRIPT_API_KEY`, `OPENROUTER_API_KEY`, `JWT_SECRET` (same as the main app), `FOOTAGE_INTERNAL_KEY` (same value in
   the backend's `.env.prod`).
+
+## Quality rules (Dec 12, doc 20)
+
+- Person footage (`broll`): a **Best match** needs identity proof: a face match, or a name on screen / in the words.
+  A clip that only matches the video's title is a "check this one" tagged "Matches the title only".
+- Clips of one video are judged alike (`harmonize` in `judge.mjs`).
+- Violence / abuse is tagged `sensitive` (judge tag or a violent title, `sensitive.mjs`) and kept out of the loop.
+  "Safe footage only" rejects clips only when his own words ask for it.
+- The page note says what is missing (loop shorter than asked, things no clip shows, how many clips go by the title only).
+- Tests: `npm test` (run in the container: `cd /lab && node --test test/quality.test.mjs`).
 
 ## Switches
 
