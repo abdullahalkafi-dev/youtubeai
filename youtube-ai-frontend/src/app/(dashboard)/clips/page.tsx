@@ -1,7 +1,8 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, Download, Film, Loader2, Mic, MicOff, RefreshCw, RotateCw, Search, Star, Trash2 } from 'lucide-react'
+import Link from 'next/link'
+import { ChevronDown, ChevronRight, Download, Film, Loader2, Mic, MicOff, RefreshCw, RotateCw, Search, Star, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAppSelector } from '@/store/hooks'
 import { useSpeechRecognition } from '@/lib/hooks/use-speech-recognition'
@@ -319,7 +320,10 @@ export default function ClipsPage() {
           <h1 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">Find Clips</h1>
           <p className="text-xs text-zinc-500">Say what you need. It finds real clips on YouTube, cuts them and checks every one for you.</p>
         </div>
-        <button onClick={refresh} title="Refresh" className="ml-auto p-1.5 rounded-lg text-zinc-400 hover:text-indigo-500">
+        <Link href="/clips/people" className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-indigo-400">
+          <Users className="w-3.5 h-3.5" /> People
+        </Link>
+        <button onClick={refresh} title="Refresh" className="p-1.5 rounded-lg text-zinc-400 hover:text-indigo-500">
           <RefreshCw className={cn('w-4 h-4', refreshing && 'animate-spin')} />
         </button>
       </div>
@@ -495,6 +499,7 @@ export default function ClipsPage() {
                             <span className="block text-sm font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2">{r.ask}</span>
                             <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
                               <StatusChip row={r} />
+                              {r.moreOf && <span className="font-semibold text-indigo-500">More clips</span>}
                               {r.type && TYPE_LABEL[r.type] && <span>{TYPE_LABEL[r.type]}</span>}
                               <span>{timeAgo(r.createdAt)}</span>
                             </span>
@@ -511,7 +516,16 @@ export default function ClipsPage() {
                       </div>
                       {open.has(r.id) && (
                         <div className="px-3.5 pb-3.5 -mt-2">
-                          <FootageCard jobId={r.id} where="page" />
+                          <FootageCard
+                            jobId={r.id}
+                            where="page"
+                            onMore={(job) => {
+                              lastStatus.current[job.id] = 'working'
+                              setOpen((s) => new Set([job.id, ...s]))
+                              toast.success('Looking for more. It shows at the top.')
+                              refresh()
+                            }}
+                          />
                         </div>
                       )}
                     </li>

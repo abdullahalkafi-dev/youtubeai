@@ -56,6 +56,10 @@ export interface FootageJobView {
   type: FootageType | null
   createdAt: string
   finishedAt: string | null
+  /** Set when this ask is a "find more" of an earlier ask. */
+  moreOf?: string | null
+  personId?: string | null
+  tab?: string | null
   step?: string | null
   stepText?: string
   /** What the finder is doing right now, in plain words (e.g. "scanned 6/12 videos, 15 shots"). */
@@ -63,6 +67,8 @@ export interface FootageJobView {
   /** The signed-in user's stars and thumbs on this ask's clips. */
   marks?: Record<string, ClipMark>
   lead?: string
+  subject?: string | null
+  people?: string[]
   note?: string | null
   expired?: boolean
   shown?: number
@@ -107,6 +113,28 @@ export interface FootageAskRow {
   strong: number
   createdAt: string
   finishedAt: string | null
+  moreOf?: string | null
+  personId?: string | null
+  tab?: string | null
+}
+
+export type PersonTabKey = 'news' | 'talking' | 'background' | 'court'
+export interface PersonTab {
+  jobId: string
+  status: 'working' | 'done' | 'empty'
+  stepText: string | null
+  shown: number
+  strong: number
+  createdAt: string
+  finishedAt: string | null
+}
+export interface FootagePerson {
+  id: string
+  name: string
+  /** Photos he gave us: the face check uses them to confirm shots of this person. */
+  photos: number
+  createdAt: string
+  tabs: Record<PersonTabKey, PersonTab | null>
 }
 
 async function footageRequest<T>(path: string, init: RequestInit = {}, timeoutMs = 20000): Promise<T> {
@@ -140,6 +168,15 @@ export const footageApi = {
   /** Star a clip and/or thumbs up/down with a reason: the day-by-day feedback for the finder. */
   mark: (jobId: string, clipId: string, patch: { pick?: boolean; vote?: 'up' | 'down' | null; reason?: string }) =>
     footageRequest<{ ok: boolean }>(`/jobs/${encodeURIComponent(jobId)}/marks`, { method: 'POST', body: JSON.stringify({ clipId, ...patch }) }),
+  /** "Find more": the same ask again, looking at other videos than the first time. */
+  more: (jobId: string) => footageRequest<FootageJobView>(`/jobs/${encodeURIComponent(jobId)}/more`, { method: 'POST', body: '{}' }),
+  people: (channelId: string) =>
+    footageRequest<{ enabled: boolean; people: FootagePerson[]; suggestions: string[]; tabs: Record<PersonTabKey, string> }>(`/people?channelId=${encodeURIComponent(channelId)}`),
+  addPerson: (channelId: string, name: string) => footageRequest<FootagePerson>('/people', { method: 'POST', body: JSON.stringify({ channelId, name }) }),
+  removePerson: (id: string) => footageRequest<{ ok: boolean }>(`/people/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  askPerson: (id: string, tab: PersonTabKey) => footageRequest<FootageJobView>(`/people/${encodeURIComponent(id)}/ask`, { method: 'POST', body: JSON.stringify({ tab }) }),
+  /** A photo (data URL) of the person: the face check then confirms shots of them. */
+  addPhoto: (id: string, image: string) => footageRequest<{ ok: boolean; photos: number }>(`/people/${encodeURIComponent(id)}/photos`, { method: 'POST', body: JSON.stringify({ image }) }, 90000),
   picks: (channelId: string) =>
     footageRequest<{ picks: Array<{ jobId: string; ask: string; clip: FootageClip }> }>(`/picks?channelId=${encodeURIComponent(channelId)}`),
 }

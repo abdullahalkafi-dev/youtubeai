@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Download, ExternalLink, Film, Loader2, Star, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { Download, ExternalLink, Film, Loader2, Plus, Star, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import {
@@ -180,7 +180,7 @@ const minutesAgo = (iso: string, now: number) => Math.max(0, Math.round((now - n
  * Shows progress while the job runs (it keeps running if the client leaves), then the clips. Problems never show
  * here: a job that found nothing just says so calmly.
  */
-export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 'chat' | 'page' }) {
+export function FootageCard({ jobId, where = 'chat', onMore }: { jobId: string; where?: 'chat' | 'page'; /** Page only: opens the new "find more" ask. When missing, the button is not shown. */ onMore?: (job: FootageJobView) => void }) {
   const [job, setJob] = useState<FootageJobView | null>(null)
   const [hidden, setHidden] = useState(false)
   const [showAll, setShowAll] = useState(false)
@@ -189,6 +189,7 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
   const [source, setSource] = useState('')
   const [marks, setMarks] = useState<Record<string, ClipMark>>({})
   const [zipping, setZipping] = useState(false)
+  const [moreBusy, setMoreBusy] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const now = useNow(20000)
 
@@ -262,6 +263,18 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
     }
   }
 
+  const findMore = async () => {
+    if (moreBusy || !onMore) return
+    setMoreBusy(true)
+    try {
+      onMore(await footageApi.more(jobId))
+    } catch (err) {
+      toast.error(err instanceof FootageRequestError && err.message && !/^footage \d+$/.test(err.message) ? err.message : 'That did not start. Please try again in a minute.')
+    } finally {
+      setMoreBusy(false)
+    }
+  }
+
   if (hidden) return null
   const heading = (job?.type && HEADINGS[job.type]) || 'Real clips'
   const pickedHere = allClips.filter((c) => marks[c.id]?.pick)
@@ -295,7 +308,9 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
       )}
 
       {job?.status === 'empty' && (
-        <p className="mt-2 text-[13px] text-gray-600 dark:text-gray-300">No usable clips were found for this one.</p>
+        <p className="mt-2 text-[13px] text-gray-600 dark:text-gray-300">
+          {job.moreOf ? 'No new clips this time: the first ask already used the best videos for this.' : 'No usable clips were found for this one.'}
+        </p>
       )}
 
       {job?.status === 'done' && (
@@ -435,6 +450,18 @@ export function FootageCard({ jobId, where = 'chat' }: { jobId: string; where?: 
                   </>
                 )
               })()}
+              {onMore && (
+                <div className="rounded-xl border border-dashed border-indigo-200 dark:border-indigo-900 p-3 flex flex-wrap items-center gap-3">
+                  <button
+                    onClick={findMore}
+                    disabled={moreBusy}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    {moreBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />} Find more clips
+                  </button>
+                  <span className="text-xs text-gray-500">Looks at other videos for the same ask and adds them as a new ask{job.type && USUAL_TIME[job.type] ? ` (${USUAL_TIME[job.type]})` : ''}.</span>
+                </div>
+              )}
               {checkCount > 0 && strongCount > 0 && (
                 <button onClick={() => setShowCheck(!checkOpen)} className="text-xs font-medium text-indigo-600 hover:underline">
                   {checkOpen ? 'Hide the clips to check' : `Show ${checkCount} more to check (close, but not sure)`}
