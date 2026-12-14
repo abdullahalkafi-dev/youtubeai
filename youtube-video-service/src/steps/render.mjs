@@ -3,7 +3,7 @@
 // ffmpeg runs at the lowest CPU priority. A range (from, to) renders only part of the video (rough cuts).
 import fs from 'node:fs';
 import path from 'node:path';
-import { sh, writeJson, rel, pool } from '../lib.mjs';
+import { sh, writeJson, rel, pool, sha1 } from '../lib.mjs';
 import { buildAss } from '../render/ass.mjs';
 import { layWav } from '../render/wav.mjs';
 
@@ -61,7 +61,7 @@ export async function render(job, edit, voice, { from = 0, to = null, name = 'fi
   job.progress(`rendering ${shots.length} shots`);
   const res = await pool(shots, 2, async (s, i) => {
     const dur = s.end - s.start;
-    const out = path.join(pieces, `p${String(i).padStart(4, '0')}.mp4`);
+    const out = path.join(pieces, `p-${sha1(JSON.stringify([s.clip.file, s.in, +dur.toFixed(3), s.crop || null, !!s.sound]))}.mp4`);
     if (fs.existsSync(out)) return out;
     const r = await ff(['-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.clip.file, '-vf', shotFilter(dur, { crop: s.crop, still: s.sound }), '-an', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-threads', '2', out + '.tmp.mp4']);
     if (r.code !== 0) throw new Error(`piece ${i} failed: ${r.err.slice(-300)}`);

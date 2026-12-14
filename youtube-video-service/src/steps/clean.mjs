@@ -10,7 +10,8 @@ export const CLEAN = { batch: 5, maxClips: 90, maxCrop: 0.26 };
 const SYSTEM = `You check real video clips before they go into a YouTube video. For each clip you get 3 frames (start, middle,
 end). Answer with JSON only: {"clips":[{"k":"k1","usable":true,"why":"","top":0,"bottom":0,"talking":false}]}
 - usable false: a news intro animation, station bumper, title slate, end screen, mostly-text graphic, black or blank
-  picture, or a picture too blurry to show full screen.
+  picture, or a picture too blurry to show full screen. Also false for a stock-library or agency watermark across the
+  picture, and for large burnt-in sentences or info graphics that belong to another video.
 - top / bottom: the fraction of the frame height (0 to 0.3) covered by a station banner, headline strip, ticker or
   another channel's caption at that edge. 0 when there is none. Small corner logos do not count.
 - talking: true when a person is speaking to the camera or a microphone in the frames.`;

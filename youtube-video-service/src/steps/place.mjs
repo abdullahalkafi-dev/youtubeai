@@ -3,7 +3,7 @@
 // missing (one more search round follows). Code then checks every choice.
 import { askJson } from '../lib.mjs';
 
-export const PLACE = { share: 0.25, minShare: 0.2, maxShare: 0.35, soundMin: 6, soundMax: 40, retryNeeds: 2 };
+export const PLACE = { share: 0.25, minShare: 0.2, maxShare: 0.35, soundMin: 6, soundMax: 30, retryNeeds: 2 };
 
 const SYSTEM = `You are the senior editor of a faceless documentary channel. The host's voice narrates; real clips play.
 You get every narration sentence (units) and every clip we found (clips). Decide:
@@ -13,7 +13,7 @@ You get every narration sentence (units) and every clip we found (clips). Decide
    matches, give an empty list (mood footage is used).
 2. "sound": moments where the voice STOPS and a clip plays WITH ITS OWN SOUND, right after a unit: the person's own
    words, testimony, a reporter or judge saying the fact the narration just set up. The clip must have speech that
-   makes sense on its own and follows from that unit. Never use a clip that only repeats what the narration said.
+   makes sense on its own and follows from that unit. Sharp and short (8-20 s) beats long; skip rambling talk. Never use a clip that only repeats what the narration said.
    Aim for about {TARGET} seconds in total (about a quarter of the video), spread through the video, the first one
    early. Fewer is right when the clips are weak: never pad. Each clip at most once.
 3. "overlays": what appears on screen, only where it helps. kinds: "tag" (1-3 word keyword, top-left), "fact" (side

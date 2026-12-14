@@ -76,7 +76,7 @@ export function buildEdit(parsed, plan, voice, pools, { place = null, verdicts =
   };
   const pick = (needIds, at, dur, prevVideo) => {
     for (const n of needIds) {
-      const pool = (clean[n] || []).filter((c) => c.seconds >= Math.min(dur, SHOT.min) && !soundKeys.has(c.key));
+      const pool = (clean[n] || []).filter((c) => c.seconds >= Math.min(dur, SHOT.min) && !soundKeys.has(c.key) && !(c.needType === 'visuals' && verdicts[c.key]?.talking));
       if (!pool.length) continue;
       const fresh = pool.filter((c) => at - (lastUse.get(c.key) ?? -1e9) >= SHOT.reuseGap);
       const cands = (fresh.length ? fresh : pool).slice().sort((a, b) => (lastUse.get(a.key) ?? -1e9) - (lastUse.get(b.key) ?? -1e9) || Number(a.videoId === prevVideo) - Number(b.videoId === prevVideo));
@@ -88,7 +88,7 @@ export function buildEdit(parsed, plan, voice, pools, { place = null, verdicts =
   for (const { s, a, b } of spans) {
     const u = unitPlan.get(s.id) || {};
     const sec = plan.sections.find((x) => x.n === u.section);
-    const needIds = [u.need, sec?.loopNeed, ...Object.keys(clean)].filter(Boolean);
+    const needIds = [u.need, sec?.loopNeed, ...Object.keys(clean).filter((k) => ['broll', 'visuals', undefined].includes(clean[k][0]?.needType))].filter(Boolean);
     const assigned = (place?.assign?.[s.id] || []).map((k) => byKey.get(k)).filter(Boolean);
     const start = onStart(a), end = onEnd(b);
     let t = start;
@@ -114,7 +114,7 @@ export function buildEdit(parsed, plan, voice, pools, { place = null, verdicts =
       shots[shots.length - 1].in = 0;
       sound.push({ file: br.clip.file, at: +at.toFixed(3), seconds: br.len, unit: s.id });
       for (const c of soundCaptions(br.clip, at, at + br.len)) text.push({ kind: 'caption', ...c });
-      if (br.clip.speaker) text.push({ kind: 'name', text: br.clip.speaker, start: at + 0.3, end: at + Math.min(br.len, 5) });
+      if (br.clip.speaker && br.clip.needType === 'words') text.push({ kind: 'name', text: br.clip.speaker, start: at + 0.3, end: at + Math.min(br.len, 5) });
     }
   }
   const unitStart = new Map(spans.map(({ s }) => [s.id, onStart(s.start)]));
