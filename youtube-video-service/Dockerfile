@@ -4,7 +4,7 @@ ARG PIPER_VOICE=en_US-ryan-high
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1 NODE_ENV=production VIDEO_ROOT=/vs
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip ca-certificates curl tini fonts-dejavu-core fonts-roboto \
- && pip install --no-cache-dir --break-system-packages piper-tts \
+ && pip install --no-cache-dir --break-system-packages piper-tts==1.9.1 \
  && mkdir -p /models/piper /usr/share/fonts/truetype/uma \
  && curl -fsSL -o /models/piper/${PIPER_VOICE}.onnx "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/${PIPER_VOICE}.onnx" \
  && curl -fsSL -o /models/piper/${PIPER_VOICE}.onnx.json "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/${PIPER_VOICE}.onnx.json" \

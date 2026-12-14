@@ -1,6 +1,8 @@
 // Step 2: Sol reads the parsed script and plans the visuals for every voice unit, plus the footage searches to run.
 // One call (effort high). The answer is checked and repaired by code (unknown ids, missing units, caps).
-import { askJson } from '../lib.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { askJson, parseJson } from '../lib.mjs';
 
 export const PLAN_CAPS = { needs: 9, evidence: 4 };
 
@@ -14,9 +16,11 @@ The editing grammar (follow it exactly):
   police, prison, news footage. Must match what the line is about.
 - "loop": nothing specific matches (reflection, life lessons, the host's own past). Use the section's mood footage
   (prison life, city streets at night, court buildings) muted under the voice.
-- "card": a text card on screen while the voice reads: for numbers, sentences, dates, a short list ("Twenty years.
-  Thirty years. Life."), a legal status, and EVERY jewel line (style "jewel"). Keep card text short (max 12 words,
-  taken from the line).
+- "card": a text card on screen while the voice reads: EVERY jewel line (style "jewel"), plus a FEW other moments:
+  a hard number or date, a short list ("Twenty years. Thirty years. Life."), a legal status. At most ONE non-jewel
+  card per section (two in a long section), never the same fact twice in the video (the host's 26 years: once at
+  most). Footage is what keeps viewers watching; text is the exception. Keep card text short (max 12 words, taken
+  from the line).
 - "evidence": the voice STOPS and a real clip plays WITH ITS OWN SOUND for 5-20 seconds, right after this unit: a
   quote the line refers to (the person's own words, testimony, a judge's sentence), a news anchor's report of the
   event, bodycam or court video. Only when the line clearly points to something real that can be shown. At most
@@ -91,6 +95,25 @@ export function checkPlan(parsed, plan) {
       units.push(u);
     }
   }
+  // card budget: jewels always; other cards at most 1 per 6 units of a section (min 1), and no repeated idea
+  const needType = new Map(needs.map((n) => [n.id, n.type]));
+  const seenCards = [];
+  const words = (t) => new Set(String(t).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2));
+  const similar = (a, b) => { const A = words(a), B = words(b); const inter = [...A].filter((w) => B.has(w)).length; return inter / Math.max(1, Math.min(A.size, B.size)) >= 0.6; };
+  for (const s of parsed.sections) {
+    const su = units.filter((u) => u.section === s.n);
+    let budget = Math.max(1, Math.round(su.length / 6));
+    for (const u of su) {
+      if (!u.card || u.card.style === 'jewel') continue;
+      const dup = seenCards.some((t) => similar(t, u.card.text));
+      if (dup || budget <= 0) {
+        fixes.push(`${u.id}: card "${u.card.text}" removed (${dup ? 'repeats an earlier card' : 'over the section card budget'})`);
+        u.card = null; u.mode = ['broll', 'news', 'words'].includes(needType.get(u.need)) ? 'broll' : 'loop';
+        continue;
+      }
+      budget--; seenCards.push(u.card.text);
+    }
+  }
   const extra = [...byId.keys()].filter((id) => !unitIds.includes(id));
   if (extra.length) fixes.push(`ignored unknown unit ids: ${extra.join(', ')}`);
   const used = new Set(units.flatMap((u) => [u.need, u.evidence?.need]).concat([...sectionLoop.values()]).filter(Boolean));
@@ -100,9 +123,19 @@ export function checkPlan(parsed, plan) {
   return { plan: { story: plan.story || {}, needs: keptNeeds, sections, units }, fixes };
 }
 
+/** PLAN_REUSE=1: reuse the last plan answer in calls.jsonl (re-check the code rules without a paid call). */
+function lastAnswer(job) {
+  const f = path.join(job.dir, 'calls.jsonl');
+  if (!fs.existsSync(f)) return null;
+  const rows = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((r) => r?.stage === 'plan' && r.answer);
+  return rows.length ? parseJson(rows[rows.length - 1].answer) : null;
+}
+
 export async function makePlan(job, parsed) {
   const user = planInput(parsed);
-  const raw = await askJson(job.L, { stage: 'plan', system: SYSTEM, user, effort: 'high', maxTokens: 40000 });
+  const reused = process.env.PLAN_REUSE === '1' ? lastAnswer(job) : null;
+  if (reused) job.log('plan: reusing the last saved answer (no paid call)');
+  const raw = reused || await askJson(job.L, { stage: 'plan', system: SYSTEM, user, effort: 'high', maxTokens: 40000 });
   const { plan, fixes } = checkPlan(parsed, raw);
   for (const f of fixes) job.log('plan fix:', f);
   const modes = plan.units.reduce((m, u) => ((m[u.mode] = (m[u.mode] || 0) + 1), m), {});

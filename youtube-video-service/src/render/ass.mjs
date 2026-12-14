@@ -1,0 +1,62 @@
+// Text on screen as one ASS subtitle file (rendered by ffmpeg/libass): captions, text cards, jewel cards,
+// chapter titles, source credits. 1920x1080. Fonts: Anton (titles/cards), Roboto (captions, credits).
+
+const ts = (s) => { s = Math.max(0, s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return `${h}:${String(m).padStart(2, '0')}:${x.toFixed(2).padStart(5, '0')}`; };
+export const esc = (t) => String(t).replace(/\\/g, '\\\\').replace(/\{/g, '(').replace(/\}/g, ')').replace(/\n/g, '\\N');
+
+// colours are &HAABBGGRR
+const HEAD = `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Caption,Roboto Black,62,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,2,120,120,70,1
+Style: Card,Anton,104,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,1,0,1,6,3,5,160,160,0,1
+Style: Jewel,Anton,96,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,1,0,1,0,0,5,200,200,0,1
+Style: JewelTag,Roboto Black,40,&H003C3CE6,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,4,0,1,0,0,5,0,0,0,1
+Style: Chapter,Anton,84,&H00FFFFFF,&H000000FF,&H003C3CE6,&H00000000,0,0,0,0,100,100,2,0,3,18,0,7,90,90,80,1
+Style: Credit,Roboto,30,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,8,0,9,40,40,40,1
+Style: Box,Roboto,10,&H00000000,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+`;
+
+/** Split a voice unit into caption chunks (max ~7 words / 40 characters), timed by character share. */
+export function captionChunks(text, start, end) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const chunks = []; let cur = [];
+  for (const w of words) {
+    const next = [...cur, w].join(' ');
+    if (cur.length && (cur.length >= 7 || next.length > 40)) { chunks.push(cur.join(' ')); cur = []; }
+    cur.push(w);
+    if (/[.!?…]$/.test(w) && cur.length >= 3) { chunks.push(cur.join(' ')); cur = []; }
+  }
+  if (cur.length) chunks.push(cur.join(' '));
+  const total = chunks.reduce((a, c) => a + c.length, 0) || 1;
+  let t = start; const span = end - start;
+  return chunks.map((c) => { const d = span * (c.length / total); const o = { text: c, start: t, end: t + d }; t += d; return o; });
+}
+
+/** events: [{kind: caption|card|jewel|chapter|credit, text, start, end}] -> ASS file text. */
+export function buildAss(events) {
+  const lines = [];
+  const dial = (layer, s, e, style, text) => lines.push(`Dialogue: ${layer},${ts(s)},${ts(e)},${style},,0,0,0,,${text}`);
+  for (const ev of events) {
+    const { start: s, end: e } = ev;
+    if (e - s < 0.05) continue;
+    if (ev.kind === 'caption') dial(5, s, e, 'Caption', esc(ev.text));
+    else if (ev.kind === 'card') dial(4, s, e, 'Card', `{\\fad(180,180)}${esc(ev.text.toUpperCase())}`);
+    else if (ev.kind === 'jewel') {
+      dial(2, s, e, 'Box', `{\\fad(250,250)\\p1\\1c&H000000&\\1a&H40&}m 0 0 l 1920 0 1920 1080 0 1080{\\p0}`);
+      dial(3, s, e, 'JewelTag', `{\\fad(250,250)\\pos(960,330)}JEWEL`);
+      dial(3, s, e, 'Jewel', `{\\fad(250,250)}${esc(ev.text)}`);
+    } else if (ev.kind === 'chapter') dial(4, s, e, 'Chapter', `{\\fad(200,300)}${esc(ev.text.toUpperCase())}`);
+    else if (ev.kind === 'credit') dial(4, s, e, 'Credit', esc(ev.text));
+  }
+  return HEAD + lines.join('\n') + '\n';
+}

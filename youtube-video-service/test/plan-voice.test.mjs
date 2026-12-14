@@ -43,6 +43,26 @@ test('checkPlan repairs missing units, unknown needs, jewel cards and the eviden
   assert.ok(r2.plan.units.filter((u) => u.evidence).length <= PLAN_CAPS.evidence);
 });
 
+test('card budget: jewels always, other cards capped per section and never repeated', () => {
+  const p = parseScript(['# T', '## 1. ONE', ...Array.from({ length: 6 }, (_, i) => `> Line ${i}.\n[PAUSE]`), '## 2. TWO', '> Again.', '[PAUSE]', '> More.'].join('\n'));
+  const raw = {
+    needs: [{ id: 'n1', type: 'broll', ask: 'a' }, { id: 'n2', type: 'visuals', ask: 'b' }],
+    units: [
+      { id: 'u1', mode: 'card', need: 'n1', card: { style: 'number', text: 'I did twenty-six federal years' } },
+      { id: 'u2', mode: 'card', need: 'n2', card: { style: 'date', text: 'December second' } },
+      { id: 'u3', mode: 'card', need: 'n2', card: { style: 'jewel', text: 'A jewel' } },
+      { id: 'u7', mode: 'card', need: 'n2', card: { style: 'number', text: 'Twenty-six federal years I did' } },
+    ],
+  };
+  const { plan } = checkPlan(p, raw);
+  const by = new Map(plan.units.map((u) => [u.id, u]));
+  assert.equal(by.get('u1').mode, 'card');
+  assert.equal(by.get('u2').card, null);
+  assert.equal(by.get('u2').mode, 'loop');
+  assert.equal(by.get('u3').card.style, 'jewel');
+  assert.equal(by.get('u7').card, null, 'repeat of u1 removed');
+});
+
 test('voice timeline: unit gaps, pauses, section gaps', () => {
   const d = new Map([['u1', 2], ['u2', 1.5], ['u3', 1], ['u4', 3]]);
   const tl = voiceTimeline(parsed, d);
