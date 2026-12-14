@@ -51,6 +51,16 @@ export function placeInput(parsed, plan, voice, cat) {
   return out.join('\n');
 }
 
+/** Break a card line at word ends (never cut a word); at most 2 rows. */
+export function wrapLine(text, width = 34) {
+  const rows = [''];
+  for (const w of String(text).split(/\s+/).filter(Boolean)) {
+    const next = rows[rows.length - 1] ? `${rows[rows.length - 1]} ${w}` : w;
+    if (next.length <= width || !rows[rows.length - 1]) rows[rows.length - 1] = next; else rows.push(w);
+  }
+  return rows.slice(0, 2);
+}
+
 const numbersIn = (s) => (String(s).match(/\d[\d,]*/g) || []).map((x) => x.replace(/,/g, ''));
 
 /** Keep only choices that hold up: known ids, speech clips within the length limits, share cap, grounded numbers. */
@@ -81,7 +91,7 @@ export function checkPlace(parsed, voice, cat, raw) {
     const u = unitById.get(o.unit);
     if (!u || !['tag', 'fact', 'name'].includes(o.kind) || !o.title) continue;
     const title = String(o.title).slice(0, o.kind === 'tag' ? 26 : 40);
-    const lines = (Array.isArray(o.lines) ? o.lines : []).slice(0, 3).map((l) => String(l).slice(0, 34));
+    const lines = (Array.isArray(o.lines) ? o.lines : []).slice(0, 3).flatMap((l) => wrapLine(l));
     const unknown = numbersIn([title, ...lines].join(' ')).filter((n) => !scriptNumbers.has(n) && !clipNumbers.has(n));
     if (unknown.length) { fixes.push(`overlay "${title}": number ${unknown.join(',')} is not in the script or clips`); continue; }
     if (o.kind === 'fact') { if (factSections.has(u.section) || !lines.length) continue; factSections.add(u.section); }

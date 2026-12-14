@@ -45,3 +45,8 @@ test('crop, audio mix, filters and overlay styles', () => {
   const ass = buildAss([{ kind: 'tag', text: 'guilty', start: 0, end: 3 }, { kind: 'fact', text: 'Sentence', lines: ['20 years'], start: 0, end: 3 }, { kind: 'name', text: 'Judge', start: 0, end: 3 }]);
   for (const s of [',Tag,', ',Fact,', ',Name,', 'GUILTY']) assert.ok(ass.includes(s), s);
 });
+
+test('fact card lines wrap at word ends', async () => {
+  const { wrapLine } = await import('../src/steps/place.mjs');
+  assert.deepEqual(wrapLine('FBI: federal human-trafficking charges'), ['FBI: federal human-trafficking', 'charges']);
+});
