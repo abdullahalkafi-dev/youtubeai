@@ -98,6 +98,8 @@ export async function render(job, edit, voice, { from = 0, to = null, name = 'fi
   r = await ff(['-i', video, '-i', audio, '-filter_complex', `[0:v]ass='${ass.replace(/'/g, "\\'")}'[v];[1:a]loudnorm=I=-14:TP=-1:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', (end - from).toFixed(3), final + '.tmp.mp4'], 60 * 60_000);
   if (r.code !== 0) throw new Error('final encode failed: ' + r.err.slice(-400));
   fs.renameSync(final + '.tmp.mp4', final);
+  // the pieces and working tracks are large (about 1 GB per video) and can be rebuilt: the server disk is small
+  if (!process.env.KEEP_RENDER) for (const x of [pieces, video, audio, narration]) fs.rmSync(x, { recursive: true, force: true });
   const seconds = Math.round((Date.now() - t0) / 1000);
   const meta = { file: rel(job.dir, final), from, to: end, seconds: +(end - from).toFixed(2), shots: shots.length, renderSeconds: seconds, sizeMB: +(fs.statSync(final).size / 1e6).toFixed(1) };
   writeJson(path.join(dir, `${name}.json`), meta);
