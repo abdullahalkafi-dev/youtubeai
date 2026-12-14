@@ -19,7 +19,10 @@ Style: Card,Anton,104,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,10
 Style: Jewel,Anton,96,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,1,0,1,0,0,5,200,200,0,1
 Style: JewelTag,Roboto Black,40,&H003C3CE6,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,4,0,1,0,0,5,0,0,0,1
 Style: Chapter,Anton,84,&H00FFFFFF,&H000000FF,&H003C3CE6,&H00000000,0,0,0,0,100,100,2,0,3,18,0,7,90,90,80,1
-Style: Credit,Roboto,30,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,8,0,9,40,40,40,1
+Style: Credit,Roboto,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,8,0,3,36,36,28,1
+Style: Tag,Anton,58,&H00FFFFFF,&H000000FF,&H001E1EC8,&H00000000,0,0,0,0,100,100,2,0,3,14,0,7,70,70,70,1
+Style: Fact,Roboto Black,42,&H00FFFFFF,&H000000FF,&H28101010,&H00000000,-1,0,0,0,100,100,0,0,3,22,0,6,70,90,0,1
+Style: Name,Roboto Black,46,&H00101010,&H000000FF,&H0000D7FF,&H00000000,-1,0,0,0,100,100,0,0,3,12,0,1,70,70,150,1
 Style: Box,Roboto,10,&H00000000,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
@@ -42,7 +45,7 @@ export function captionChunks(text, start, end) {
   return chunks.map((c) => { const d = span * (c.length / total); const o = { text: c, start: t, end: t + d }; t += d; return o; });
 }
 
-/** events: [{kind: caption|card|jewel|chapter|credit, text, start, end}] -> ASS file text. */
+/** events: [{kind: caption|card|jewel|chapter|credit|tag|fact|name, text, lines?, start, end}] -> ASS file text. */
 export function buildAss(events) {
   const lines = [];
   const dial = (layer, s, e, style, text) => lines.push(`Dialogue: ${layer},${ts(s)},${ts(e)},${style},,0,0,0,,${text}`);
@@ -57,6 +60,9 @@ export function buildAss(events) {
       dial(3, s, e, 'Jewel', `{\\fad(250,250)}${esc(ev.text)}`);
     } else if (ev.kind === 'chapter') dial(4, s, e, 'Chapter', `{\\fad(200,300)}${esc(ev.text.toUpperCase())}`);
     else if (ev.kind === 'credit') dial(4, s, e, 'Credit', esc(ev.text));
+    else if (ev.kind === 'tag') dial(4, s, e, 'Tag', `{\\fad(150,200)\\move(-500,70,70,70,0,280)}${esc(ev.text.toUpperCase())}`);
+    else if (ev.kind === 'name') dial(4, s, e, 'Name', `{\\fad(200,200)}${esc(ev.text)}`);
+    else if (ev.kind === 'fact') dial(4, s, e, 'Fact', `{\\fad(250,250)}{\\c&H00D7FF&\\fs50}${esc(ev.text.toUpperCase())}{\\c&HFFFFFF&\\fs42}${(ev.lines || []).map((l) => `\\N${esc(l)}`).join('')}`);
   }
   return HEAD + lines.join('\n') + '\n';
 }

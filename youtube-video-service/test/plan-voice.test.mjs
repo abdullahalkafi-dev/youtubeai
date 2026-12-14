@@ -29,7 +29,7 @@ test('checkPlan repairs missing units, unknown needs, jewel cards and the eviden
   };
   const { plan, fixes } = checkPlan(parsed, raw);
   assert.deepEqual(plan.units.map((u) => u.id), ['u1', 'u2', 'u3', 'u4']);
-  assert.equal(plan.units[0].evidence.seconds, 20);
+  assert.equal(plan.units[0].evidence.seconds, 35);
   assert.equal(plan.units[1].mode, 'loop');
   assert.equal(plan.units[1].need, 'n2');
   assert.equal(plan.units[2].mode, 'card');

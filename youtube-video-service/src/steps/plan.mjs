@@ -21,10 +21,12 @@ The editing grammar (follow it exactly):
   card per section (two in a long section), never the same fact twice in the video (the host's 26 years: once at
   most). Footage is what keeps viewers watching; text is the exception. Keep card text short (max 12 words, taken
   from the line).
-- "evidence": the voice STOPS and a real clip plays WITH ITS OWN SOUND for 5-20 seconds, right after this unit: a
+- "evidence": the voice STOPS and a real clip plays WITH ITS OWN SOUND for 8-35 seconds, right after this unit: a
   quote the line refers to (the person's own words, testimony, a judge's sentence), a news anchor's report of the
   event, bodycam or court video. Only when the line clearly points to something real that can be shown. At most
-  ${PLAN_CAPS.evidence} in the whole video. Never invent quotes.
+  ${PLAN_CAPS.evidence} in the whole video. Aim for about a quarter of the video's running time, spread through it, when
+  the script gives real things to show; fewer when it does not. Never invent quotes.
+  Clips with sound come from "words" and "news" needs only, so plan enough of those (a person talking, news reports).
 
 Footage comes from our search engine ("Find Clips"). You write the searches ("needs"). Each need is one search:
 - type "news": TV station news reports about an event. Ask like: "Give me the news reports on <event>. The latest first."
@@ -86,7 +88,7 @@ export function checkPlan(parsed, plan) {
     for (const it of s.items.filter((i) => i.t === 'say')) {
       let u = byId.get(it.id);
       if (!u) { fixes.push(`${it.id}: missing, set to loop`); u = { id: it.id, mode: 'loop', see: 'section mood footage', need: null, names: [], card: null, evidence: null }; }
-      u = { id: it.id, mode: ['broll', 'loop', 'card', 'evidence'].includes(u.mode) ? u.mode : 'broll', see: String(u.see || ''), need: needIds.has(u.need) ? u.need : null, names: Array.isArray(u.names) ? u.names.slice(0, 4) : [], card: u.card && u.card.text ? { style: u.card.style || 'quote', text: String(u.card.text).slice(0, 90) } : null, evidence: u.evidence && needIds.has(u.evidence.need) ? { need: u.evidence.need, what: String(u.evidence.what || ''), seconds: Math.max(5, Math.min(20, Number(u.evidence.seconds) || 10)) } : null, section: s.n };
+      u = { id: it.id, mode: ['broll', 'loop', 'card', 'evidence'].includes(u.mode) ? u.mode : 'broll', see: String(u.see || ''), need: needIds.has(u.need) ? u.need : null, names: Array.isArray(u.names) ? u.names.slice(0, 4) : [], card: u.card && u.card.text ? { style: u.card.style || 'quote', text: String(u.card.text).slice(0, 90) } : null, evidence: u.evidence && needIds.has(u.evidence.need) ? { need: u.evidence.need, what: String(u.evidence.what || ''), seconds: Math.max(5, Math.min(35, Number(u.evidence.seconds) || 10)) } : null, section: s.n };
       if (u.mode === 'evidence') u.mode = u.need ? 'broll' : 'loop';
       if (jewelIds.has(it.id) && (!u.card || u.card.style !== 'jewel')) { u.card = { style: 'jewel', text: textOf.get(it.id).slice(0, 90) }; fixes.push(`${it.id}: jewel card added`); }
       if (u.card && u.mode !== 'card') u.mode = 'card';

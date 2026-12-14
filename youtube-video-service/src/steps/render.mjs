@@ -8,12 +8,37 @@ import { buildAss } from '../render/ass.mjs';
 import { layWav } from '../render/wav.mjs';
 
 const FPS = 30;
+const MUSIC = process.env.MUSIC_FILE || '/vs/work/music/bed.mp3';
 const ff = (args, timeoutMs = 20 * 60_000) => sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', ...args], { timeoutMs });
 
+/** Narration (cleaned, compressed) + each clip's own sound levelled to the same loudness + quiet music under the voice. */
+export function audioArgs(narration, sounds, from, seconds, music, out) {
+  const args = ['-i', narration];
+  for (const s of sounds) args.push('-t', s.seconds.toFixed(3), '-i', s.file);
+  if (music) args.push('-stream_loop', '-1', '-i', music);
+  const f = ['[0:a]highpass=f=70,acompressor=threshold=-20dB:ratio=3:attack=5:release=80,loudnorm=I=-15:TP=-2:LRA=11,aresample=48000,aformat=channel_layouts=stereo[n]'];
+  const mix = ['[n]'];
+  sounds.forEach((s, i) => {
+    const ms = Math.max(0, Math.round((s.at - from) * 1000));
+    f.push(`[${i + 1}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-15:TP=-2:LRA=11,aresample=48000,afade=t=in:d=0.08,afade=t=out:st=${Math.max(0, s.seconds - 0.25).toFixed(3)}:d=0.25,adelay=${ms}|${ms}[s${i}]`);
+    mix.push(`[s${i}]`);
+  });
+  if (music) {
+    // silent while a clip speaks
+    const quiet = sounds.map((s) => `between(t,${(s.at - from).toFixed(2)},${(s.at - from + s.seconds).toFixed(2)})`).join('+');
+    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,volume=-26dB${quiet ? `,volume=0:enable='${quiet}'` : ''}[m]`);
+    mix.push('[m]');
+  }
+  f.push(`${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,alimiter=limit=0.95[a]`);
+  return [...args, '-filter_complex', f.join(';'), '-map', '[a]', '-t', (seconds + 0.2).toFixed(3), '-ar', '48000', '-c:a', 'pcm_s16le', out];
+}
+
 /** Filter for one shot: fill 1920x1080 (crop, no bars), then a slow push-in of 6% over the shot. */
-export function shotFilter(dur) {
-  const z = `(1+0.06*t/${dur.toFixed(3)})`;
+export function shotFilter(dur, { crop = null, still = false } = {}) {
+  const z = still ? '1' : `(1+0.06*t/${dur.toFixed(3)})`;
   return [
+    // cut a station banner or ticker off before filling the frame
+    ...(crop ? [`crop=iw:trunc(ih*${(1 - crop.top - crop.bottom).toFixed(3)}/2)*2:0:trunc(ih*${crop.top}/2)*2`] : []),
     'scale=1920:1080:force_original_aspect_ratio=increase',
     'crop=1920:1080',
     'setsar=1',
@@ -38,7 +63,7 @@ export async function render(job, edit, voice, { from = 0, to = null, name = 'fi
     const dur = s.end - s.start;
     const out = path.join(pieces, `p${String(i).padStart(4, '0')}.mp4`);
     if (fs.existsSync(out)) return out;
-    const r = await ff(['-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.clip.file, '-vf', shotFilter(dur), '-an', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-threads', '2', out + '.tmp.mp4']);
+    const r = await ff(['-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.clip.file, '-vf', shotFilter(dur, { crop: s.crop, still: s.sound }), '-an', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-threads', '2', out + '.tmp.mp4']);
     if (r.code !== 0) throw new Error(`piece ${i} failed: ${r.err.slice(-300)}`);
     fs.renameSync(out + '.tmp.mp4', out);
     return out;
@@ -53,10 +78,13 @@ export async function render(job, edit, voice, { from = 0, to = null, name = 'fi
   let r = await ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', video]);
   if (r.code !== 0) throw new Error('concat failed: ' + r.err.slice(-300));
 
-  // 3. narration at exact unit times, shifted to the range start
-  const placements = voice.timeline.items.filter((i) => i.t === 'say' && i.end > from && i.start < end).map((i) => ({ file: path.join(job.dir, voice.files[i.id]), at: Math.max(0, i.start - from) }));
+  // 3. narration at exact unit times, then the clips with their own sound (and a music bed when there is one)
+  const placements = edit.voiceAt.filter((v) => v.end > from && v.at < end).map((v) => ({ file: path.join(job.dir, voice.files[v.id]), at: Math.max(0, v.at - from) }));
   const narration = path.join(dir, `${name}-voice.wav`);
   layWav(narration, placements, end - from + 0.5);
+  const audio = path.join(dir, `${name}-audio.wav`);
+  r = await ff(audioArgs(narration, edit.sound.filter((x) => x.at >= from - 0.01 && x.at < end), from, end - from, fs.existsSync(MUSIC) ? MUSIC : null, audio));
+  if (r.code !== 0) throw new Error('audio mix failed: ' + r.err.slice(-300));
 
   // 4. text layer, shifted to the range
   const ass = path.join(dir, `${name}.ass`);
@@ -67,7 +95,7 @@ export async function render(job, edit, voice, { from = 0, to = null, name = 'fi
   job.progress('final encode');
   const outDir = job.sub('out');
   const final = path.join(outDir, `${name}.mp4`);
-  r = await ff(['-i', video, '-i', narration, '-filter_complex', `[0:v]ass='${ass.replace(/'/g, "\\'")}'[v];[1:a]highpass=f=70,acompressor=threshold=-20dB:ratio=3:attack=5:release=80,loudnorm=I=-14:TP=-1:LRA=11,aresample=48000[a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', (end - from).toFixed(3), final + '.tmp.mp4'], 60 * 60_000);
+  r = await ff(['-i', video, '-i', audio, '-filter_complex', `[0:v]ass='${ass.replace(/'/g, "\\'")}'[v];[1:a]loudnorm=I=-14:TP=-1:LRA=11,aresample=48000[a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', (end - from).toFixed(3), final + '.tmp.mp4'], 60 * 60_000);
   if (r.code !== 0) throw new Error('final encode failed: ' + r.err.slice(-400));
   fs.renameSync(final + '.tmp.mp4', final);
   const seconds = Math.round((Date.now() - t0) / 1000);

@@ -2,18 +2,23 @@
 //   node src/run.mjs <jobId> --file /vs/work/script.md        start from a script file
 //   node src/run.mjs <jobId> --script-id <mongoId>            start from a Script-library entry (read-only)
 //   node src/run.mjs <jobId> [--until plan] [--redo voice]    resume; --redo deletes that step and later ones
-//   P0 rough cut (until the footage step exists):
-//     --footage "n1=fj-a,fj-b;n2=fj-c"   which finished Find Clips jobs feed which plan need
-//     --section 1                         render only that section
+//     --footage "n1=fj-a,fj-b;n2=fj-c"   use finished Find Clips jobs for those needs (no new search for them)
+//     --section 1                         render only that section (rough cut)
+//     --no-retry                          skip the second search round
 // Env: OPENAI_API_KEY (Sol), MONGO_URI (only for --script-id), CAP_USD (default 7), VOICE_PROVIDER (piper | elevenlabs),
-//      PLAN_REUSE=1 (re-check the last saved plan answer without a paid call).
+//      PLAN_REUSE=1 (re-check the last saved plan answer without a paid call),
+//      CAPTIONS=all (also caption the narrator), MUSIC_FILE (default /vs/work/music/bed.mp3, used when present).
 import fs from 'node:fs';
 import { Job, STEPS } from './job.mjs';
-import { CapError } from './lib.mjs';
+import { CapError, sha1 } from './lib.mjs';
 import { parseScript } from './steps/script.mjs';
 import { makePlan } from './steps/plan.mjs';
 import { makeVoice } from './steps/voice.mjs';
-import { buildEdit, footageClips } from './steps/edit.mjs';
+import { buildEdit } from './steps/edit.mjs';
+import { getFootage } from './steps/footage.mjs';
+import { cleanClips } from './steps/clean.mjs';
+import { placeClips } from './steps/place.mjs';
+import { qa } from './steps/qa.mjs';
 import { render } from './steps/render.mjs';
 
 const args = process.argv.slice(2);
@@ -40,14 +45,9 @@ if (opt('--redo')) job.redo(opt('--redo'));
 const until = opt('--until');
 const stopAfter = (name) => until && STEPS.indexOf(name) >= STEPS.indexOf(until);
 
-/** "n1=fj-a,fj-b;n2=fj-c" -> { n1: [clips], n2: [clips] } */
-function footageMap(spec) {
-  const pools = {};
-  for (const part of String(spec || '').split(';').filter(Boolean)) {
-    const [need, list] = part.split('=');
-    pools[need.trim()] = list.split(',').map((x) => x.trim()).filter(Boolean).flatMap((j) => footageClips(j));
-  }
-  return pools;
+/** "n1=fj-a,fj-b;n2=fj-c" -> { n1: ["fj-a","fj-b"], n2: ["fj-c"] }: use finished Find Clips jobs, no new search. */
+function footageGiven(spec) {
+  return Object.fromEntries(String(spec || '').split(';').filter(Boolean).map((part) => { const [need, list] = part.split('='); return [need.trim(), list.split(',').map((v) => v.trim()).filter(Boolean)]; }));
 }
 
 try {
@@ -62,25 +62,38 @@ try {
   let plan, voice, edit;
   if (!stopAfter('script')) plan = await job.step('plan', () => makePlan(job, parsed));
   if (!stopAfter('plan')) voice = await job.step('voice', () => makeVoice(job, parsed));
-  if (!stopAfter('voice') && (opt('--footage') || job.load('edit'))) {
+  // footage: the plan's searches (or finished jobs given with --footage), then the extra searches placement asks for
+  const given = footageGiven(opt('--footage'));
+  let footage, clean;
+  if (!stopAfter('voice')) footage = await job.step('footage', () => getFootage(job, plan.needs, plan.story, given));
+  if (!stopAfter('footage')) clean = await job.step('clean', () => cleanClips(job, footage.pools));
+  if (!stopAfter('clean')) {
     edit = await job.step('edit', async () => {
-      const pools = footageMap(opt('--footage'));
-      for (const [k, v] of Object.entries(pools)) job.log(`footage ${k}: ${v.length} usable clips`);
-      const e = buildEdit(parsed, plan, voice, pools);
+      let { pools } = footage; let { verdicts } = clean;
+      let place = await placeClips(job, parsed, plan, voice, pools, verdicts);
+      if (place.missing.length && !opt('--no-retry')) {
+        const extra = place.missing.map((m, i) => ({ id: `x-${sha1(m.ask).slice(0, 8)}`, type: m.type, ask: m.ask }));
+        const more = await getFootage(job, extra, plan.story);
+        const checked = await cleanClips(job, more.pools);
+        pools = { ...pools, ...more.pools }; verdicts = { ...verdicts, ...checked.verdicts };
+        place = await placeClips(job, parsed, plan, voice, pools, verdicts);
+      }
+      const e = buildEdit(parsed, plan, voice, pools, { place, verdicts, captions: process.env.CAPTIONS || 'clips' });
       if (e.gaps.length) job.warn(`${e.gaps.length} moments without footage`);
-      return { ...e, pools: Object.fromEntries(Object.entries(pools).map(([k, v]) => [k, v.length])), funnel: { shots: e.shots.length, reused: e.shots.filter((s) => s.reused).length, cards: e.text.filter((t) => t.kind === 'card').length, jewels: e.text.filter((t) => t.kind === 'jewel').length, seconds: Math.round(e.total) } };
+      return { ...e, place, funnel: { shots: e.shots.length, reused: e.shots.filter((x) => x.reused).length, soundClips: e.sound.length, soundShare: place.share, seconds: Math.round(e.total) } };
     });
   }
   if (edit && !stopAfter('edit')) {
     const n = opt('--section');
+    let meta, name = 'final';
     if (n) {
-      const secs = voice.timeline.items.filter((i) => i.t === 'section');
-      const at = secs.findIndex((s) => s.n === Number(n));
+      const at = edit.sections.findIndex((x) => x.n === Number(n));
       if (at < 0) throw new Error('no section ' + n);
-      const from = secs[at].at, to = at + 1 < secs.length ? secs[at + 1].at : voice.timeline.total;
-      await render(job, edit, voice, { from, to, name: `rough-s${n}` });
+      name = `rough-s${n}`;
+      meta = await render(job, edit, voice, { from: edit.sections[at].at, to: edit.sections[at + 1]?.at ?? edit.total, name });
     } else {
-      await job.step('render', () => render(job, edit, voice, { name: 'final' }));
+      meta = await job.step('render', () => render(job, edit, voice, { name }));
+      if (!stopAfter('render')) await job.step('qa', () => qa(job, edit, meta));
     }
   }
   job.finish();
