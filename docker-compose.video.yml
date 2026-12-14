@@ -1,0 +1,39 @@
+# Auto Video service (script -> finished video). Isolated stack like the footage and podcast services.
+#
+# Separate compose PROJECT ("youtubeai-video"): the main deploy (deploy.sh) and the other service deploys never rebuild,
+# restart or remove it. It joins the main network only for Mongo (scripts read-only, video_jobs) and the footage
+# service's internal API. Not on nginx (no public route) until the admin page exists. Docs: docs/auto-video/ (private).
+# Data lives on the host in /opt/video-service (runs = jobs, work = scratch). Footage folders are mounted read-only.
+#
+#   Deploy / update:  docker compose -f docker-compose.video.yml up -d --build
+#   Run a job:        docker exec youtubeai-video-video-1 node src/run.mjs <jobId> --script-id <id>
+#   Stop entirely:    docker compose -f docker-compose.video.yml down        (keeps all data)
+name: youtubeai-video
+
+services:
+  video:
+    build: ./youtube-video-service
+    image: youtubeai-video:latest
+    env_file:
+      - ./youtube-video-service/.env.prod
+    volumes:
+      - /opt/video-service/runs:/vs/runs
+      - /opt/video-service/work:/vs/work
+      - /opt/footage-service/runs:/footage/runs:ro
+      - /opt/footage-service/work/cache:/footage/cache:ro
+    # Rendering is the heaviest work on the box (4 vCPU / 16 GB): capped and lowest CPU priority so the live reel
+    # worker, the main app and Find Clips always win. One video at a time.
+    cpus: 2
+    cpu_shares: 128
+    mem_limit: 4g
+    memswap_limit: 4g
+    pids_limit: 512
+    stop_grace_period: 10s
+    restart: unless-stopped
+    networks:
+      - youtubeai
+
+networks:
+  youtubeai:
+    external: true
+    name: youtubeai_default

@@ -1,0 +1,14 @@
+{
+  "name": "youtube-video-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Auto Video: a script in the client's format -> a finished faceless video (plan, voice, footage, clean-up, edit, render, checks).",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "mongodb": "^6.10.0"
+  }
+}
