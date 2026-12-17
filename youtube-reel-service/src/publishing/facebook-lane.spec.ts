@@ -1,4 +1,4 @@
-import { backlogOrder, RETENTION_FLOOR_PCT, countsOf, dueSlots, facebookMetadata, laneCaps, laneConfig, laneSlots, laneTrouble, totalOf } from './facebook-lane';
+import { backlogOrder, RETENTION_FLOOR_PCT, countsOf, dueSlots, facebookMetadata, heldUntilMorning, laneCaps, laneConfig, laneSlots, laneTrouble, totalOf } from './facebook-lane';
 import { nyToUtc } from './auto-plan';
 
 const at = (date: string, hhmm: string) => nyToUtc(date, hhmm);
@@ -140,5 +140,18 @@ describe('facebookMetadata', () => {
     expect(m.notifySubscribers).toBe(false);
     expect(m.title).toBe('T');
     expect(m.categoryId).toBe('24');
+  });
+});
+
+describe('a late-evening mirror waits for the morning (2026-12-17)', () => {
+  it('goes at once during the day', () => {
+    expect(heldUntilMorning(at(DATE, '11:00'), '19:00', '09:00')).toBeNull();
+  });
+  it('waits for 9:00 the next day from 7 PM on', () => {
+    expect(heldUntilMorning(at(DATE, '21:05'), '19:00', '09:00')).toEqual({ date: '2026-11-25', runAt: at('2026-11-25', '09:00') });
+  });
+  it('is off when either time is empty', () => {
+    expect(heldUntilMorning(at(DATE, '21:05'), '', '09:00')).toBeNull();
+    expect(heldUntilMorning(at(DATE, '21:05'), '19:00', '')).toBeNull();
   });
 });

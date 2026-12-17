@@ -10,7 +10,7 @@ import { Reel, ReelDocument } from '../db/schemas/reel.schema';
 import { SharedChannel, SharedChannelDocument, SourceVideo, SourceVideoDocument } from '../db/schemas/shared.readonly';
 import { nyDayRange } from '../pipeline/ops-report';
 import { DEFAULT_AUTO_SETTINGS, gateReason, jitterRunAt, MIN_GAP_MIN, nyToUtc } from './auto-plan';
-import { backlogOrder, BacklogRow, RETENTION_MIN_VIEWS, countsOf, DayCounts, dueSlots, facebookMetadata, laneCaps, LaneConfig, laneConfig, LanePostRow, laneSlots, laneTrouble, LaneSlot, totalOf } from './facebook-lane';
+import { backlogOrder, BacklogRow, RETENTION_MIN_VIEWS, countsOf, DayCounts, dueSlots, facebookMetadata, heldUntilMorning, laneCaps, LaneConfig, laneConfig, LanePostRow, laneSlots, laneTrouble, LaneSlot, totalOf } from './facebook-lane';
 import { FacebookPublisher } from './facebook.publisher';
 import { PublishService } from './publish.service';
 import { FACEBOOK_LANE_SOURCES, FacebookLaneSource, PostMetadata } from './types';
@@ -146,7 +146,7 @@ export class FacebookLaneService implements OnModuleInit {
 
   // ------------------------------------------------------------------ the mirror
 
-  /** A YouTube post just went live: post the same reel to Facebook right away (once per reel, only after go-live). */
+  /** A YouTube post just went live: post the same reel to Facebook right away, or next morning when it is late evening (once per reel, only after go-live). */
   async mirror(p: { id: string; reelId: string; channelId: string; publishedAt: Date }): Promise<'posted' | 'skipped'> {
     if (!this.enabled) return 'skipped';
     const state = await this.state(p.channelId, p.publishedAt);
@@ -158,15 +158,16 @@ export class FacebookLaneService implements OnModuleInit {
     if (!(await this.publish.lookAllowedIds([p.reelId])).has(p.reelId)) return 'skipped'; // classic / no-look reels stay on YouTube only
     const yt = await this.posts.findById(p.id).select('metadata').lean();
     if (!yt?.metadata) return 'skipped';
+    const held = heldUntilMorning(now, this.cfg.FACEBOOK_EVENING_HOLD_FROM_ET, this.cfg.FACEBOOK_EVENING_POST_AT_ET);
     await this.publish.createFacebookPost(p.channelId, await this.owner(p.channelId), p.reelId, {
       source: 'fb-mirror',
-      runAt: now,
+      runAt: held?.runAt ?? now,
       slot: 'mirror',
-      planDate: nyDate(now),
+      planDate: held?.date ?? nyDate(now),
       metadata: facebookMetadata(yt.metadata),
       score: null,
     });
-    this.logger.log(`Facebook mirror: reel ${p.reelId} queued right after its YouTube post`);
+    this.logger.log(`Facebook mirror: reel ${p.reelId} queued ${held ? `for the morning of ${held.date}` : 'right after its YouTube post'}`);
     return 'posted';
   }
 
@@ -342,10 +343,10 @@ export class FacebookLaneService implements OnModuleInit {
         }
         const others = await this.todayRunTimes(channelId, date);
         const runAt = this.runAtFor(date, slot, now, others, channelId);
-        // The extra slot takes a fresh reel; with none available it takes the next backlog reel so the day still reaches its total.
+        // The extra slot takes a fresh reel; with none available it takes the next backlog reel so the day still reaches its total (never when the backlog is switched off).
         const source: FacebookLaneSource = slot.kind === 'extra' ? 'fb-extra' : 'fb-backlog';
         let pool = slot.kind === 'extra' ? await this.extraPool(channelId, now) : await this.backlogPool(channelId, now);
-        if (slot.kind === 'extra' && !pool.length) pool = await this.backlogPool(channelId, now);
+        if (slot.kind === 'extra' && !pool.length && this.lane.backlogPerDay > 0) pool = await this.backlogPool(channelId, now);
         const postId = await this.createFromPool(channelId, owner, pool, { source, runAt, slot: slot.time, planDate: date });
         if (postId === 'cap') {
           await this.mark(channelId, date, slot.id, 'skipped', { reason: 'Facebook 24-hour limit' });
@@ -416,7 +417,7 @@ export class FacebookLaneService implements OnModuleInit {
           continue;
         }
         let pool = slot.kind === 'extra' ? await this.extraPool(channelId, now, used) : await this.backlogPool(channelId, now, used);
-        if (slot.kind === 'extra' && !pool.length) pool = await this.backlogPool(channelId, now, used);
+        if (slot.kind === 'extra' && !pool.length && this.lane.backlogPerDay > 0) pool = await this.backlogPool(channelId, now, used);
         const pick = pool[0];
         if (!pick) {
           items.push({ kind: slot.kind, date, time: slot.time, reelId: null, title: '', youtubeUrl: null, note: 'nothing available' });

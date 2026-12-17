@@ -135,6 +135,11 @@ const EnvSchema = z.object({
   // Which reels the Facebook and Instagram lanes may post: 'fullscreen' = only reels rendered in the full-screen look (client decision 2026-11-27: the
   // old classic layout must not go there; this also excludes older reels with no recorded look). 'any' turns the filter off. YouTube is not affected.
   SOCIAL_LOOK_ONLY: z.enum(['fullscreen', 'any']).default('fullscreen'),
+  // 2026-12-17 (owner's choice): classic-layout reels MADE from this moment on also go to Facebook and Instagram. Older classic reels still never do. Empty = never.
+  SOCIAL_CLASSIC_SINCE: str('2026-12-17T00:00:00-05:00'),
+  // 2026-12-17: Facebook's late evening is weak (median 3-day views 894 at 9 PM, about 6,000 at 7 AM to noon), so a YouTube post from this New York time on is copied to Facebook the next morning. Empty = copy at once.
+  FACEBOOK_EVENING_HOLD_FROM_ET: str('19:00'),
+  FACEBOOK_EVENING_POST_AT_ET: str('09:00'),
   // The studio-layout check (vision): the model to use (task key "layout" in OPENAI_REEL_TASK_MODELS overrides it) and how sure it must be.
   REEL_LAYOUT_MODEL: str(''),
   REEL_LAYOUT_MIN_CONF: str('0.7').transform((v) => parseFloat(v)).pipe(z.number().min(0.3).max(1)),

@@ -244,7 +244,7 @@ export class PublishService {
     o: { source: FacebookLaneSource | InstagramLaneSource; platform?: 'facebook' | 'instagram'; runAt: Date; slot: string; planDate: string; metadata: Partial<PostMetadata>; score: number | null },
   ) {
     const platform = o.platform ?? 'facebook'; // the Instagram lanes call this with platform 'instagram' (see createInstagramPost)
-    if (!(await this.lookAllowedIds([reelId])).has(reelId)) throw new BadRequestException('This reel is not in the full-screen look, so it is not posted to Facebook or Instagram.');
+    if (!(await this.lookAllowedIds([reelId])).has(reelId)) throw new BadRequestException('This reel is in the old classic layout, so it is not posted to Facebook or Instagram.');
     const pre = await this.preflight(channelId, reelId, platform, { ...o.metadata, privacy: 'public', scheduleAt: null, notifySubscribers: false });
     if (!pre.canPublish) throw new BadRequestException({ message: 'The reel cannot be published yet', issues: pre.issues.filter((i) => i.level === 'error') });
     const reel = await this.loadReel(channelId, reelId);
@@ -273,11 +273,14 @@ export class PublishService {
     return this.serialize(post.toObject());
   }
 
-  /** Of these reels, the ones the Facebook and Instagram lanes may post (SOCIAL_LOOK_ONLY): rendered in the full-screen look. */
+  /** Of these reels, the ones the Facebook and Instagram lanes may post: the full-screen look, or a classic one made since SOCIAL_CLASSIC_SINCE. */
   async lookAllowedIds(reelIds: string[]): Promise<Set<string>> {
     if (this.cfg.SOCIAL_LOOK_ONLY === 'any') return new Set(reelIds);
     if (!reelIds.length) return new Set();
-    const rows = await this.reels.find({ _id: { $in: reelIds.map((i) => new Types.ObjectId(i)) }, look: 'fullscreen' }).select('_id').lean();
+    const looks: Array<Record<string, unknown>> = [{ look: 'fullscreen' }];
+    const classicSince = this.cfg.SOCIAL_CLASSIC_SINCE ? new Date(this.cfg.SOCIAL_CLASSIC_SINCE) : null;
+    if (classicSince && !Number.isNaN(classicSince.getTime())) looks.push({ look: 'classic', createdAt: { $gte: classicSince } });
+    const rows = await this.reels.find({ _id: { $in: reelIds.map((i) => new Types.ObjectId(i)) }, $or: looks }).select('_id').lean();
     return new Set(rows.map((r) => String(r._id)));
   }
 

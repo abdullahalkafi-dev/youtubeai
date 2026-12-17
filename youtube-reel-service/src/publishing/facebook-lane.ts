@@ -5,7 +5,9 @@
  *  - NEW lane (3): every reel that goes out on YouTube is mirrored at the same moment (YouTube is 2 a day), plus one extra new reel;
  *  - BACKLOG lane (2): reels published on YouTube in the last 30 days that are not on Facebook yet, newest first.
  * When the backlog is used up Facebook is just the 3 new a day. Nothing here touches YouTube.
+ * Since 2026-12-17 the server runs it with new reels only (FACEBOOK_NEW_PER_DAY=4, FACEBOOK_BACKLOG_PER_DAY=0).
  */
+import { nyDate } from '../common/time';
 import { nyToUtc, parseSlot, validSlot } from './auto-plan';
 import type { PostMetadata } from './types';
 
@@ -95,6 +97,18 @@ export function laneSlots(c: LaneConfig): LaneSlot[] {
 
 /** How long before its time a slot's post is created (it then waits in our queue and is jittered like the YouTube lane). */
 export const PLAN_AHEAD_MIN = 45;
+
+/**
+ * A mirror made late in the evening waits for the next morning (FACEBOOK_EVENING_HOLD_FROM_ET / _POST_AT_ET). Returns that New York day and
+ * moment, or null when the mirror should go out now (before `from`, or either time is empty or not a time).
+ */
+export function heldUntilMorning(now: Date, from: string, at: string): { date: string; runAt: Date } | null {
+  const start = parseSlot(from ?? '');
+  const morning = parseSlot(at ?? '');
+  if (!start || !morning || now.getTime() < nyToUtc(nyDate(now), start).getTime()) return null;
+  const date = nyDate(new Date(now.getTime() + 24 * 3_600_000));
+  return { date, runAt: nyToUtc(date, morning) };
+}
 
 /** Slots whose planning window has opened and that nobody has claimed yet today. */
 export function dueSlots(date: string, now: Date, slots: LaneSlot[], claimed: Iterable<string>, aheadMin = PLAN_AHEAD_MIN): LaneSlot[] {

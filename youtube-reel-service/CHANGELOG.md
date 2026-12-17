@@ -6,6 +6,24 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-17 02:00 New York: owner's choices on Facebook volume, old layout and posting times
+
+**Why:** asked after the fix below; the owner answered. The client has made them responsible for views and they said to do what is best.
+
+| choice | what was done | why |
+|---|---|---|
+| Send old-layout reels to Facebook and Instagram too | `SOCIAL_CLASSIC_SINCE` (default `2026-12-17T00:00:00-05:00`): classic reels **made from then on** are allowed; older classic ones still are not | about 1 in 3 reels since Dec 10 came out classic and reached YouTube only; "new only" keeps the old ones out |
+| Facebook 3-4 a day, new reels only, no reposting the 11 older unposted reels | server `.env.prod`: `FACEBOOK_NEW_PER_DAY=4`, `FACEBOOK_BACKLOG_PER_DAY=0` (was 3 and 4); the extra slot no longer falls back to the backlog when the backlog is 0 | owner's choice |
+| Move weak posting times | Facebook: a YouTube post from 19:00 on is copied to Facebook at 09:00 the next morning (`FACEBOOK_EVENING_HOLD_FROM_ET`, `FACEBOOK_EVENING_POST_AT_ET`). Instagram: `INSTAGRAM_BACKLOG_SLOTS_ET=18:00,19:30` (13:30 dropped) | median 3-day views by hour, Oct 20 - Dec 13. Facebook: 07h 6,243 (n 11), 11h 6,721 (6), 12h 6,074 (10), 15h 5,289 (8), 18h 2,400 (13), 21h 894 (5), 22h 319 (8). Instagram: 13h 1,215 (8), 16h 3,112 (9), 19h 2,633 (10). 18h is untried on Instagram |
+| Phone alerts | not wanted; failures stay in the daily report only | owner's choice |
+
+YouTube's times (07:00, 11:00, 21:00) are unchanged: no hour is clearly better there.
+**Check:** `fb:preview`, `ig:preview`; `reel_posts` with `source: fb-mirror` made in the evening has `autoPlan.runAt` next day 09:00.
+**Undo:** server `.env.prod` back to `FACEBOOK_BACKLOG_PER_DAY=4` (remove `FACEBOOK_NEW_PER_DAY`), `INSTAGRAM_BACKLOG_SLOTS_ET` removed; `FACEBOOK_EVENING_HOLD_FROM_ET=` (empty) and `SOCIAL_CLASSIC_SINCE=` (empty) switch the other two off. A copy of the file before the change is `.env.prod.bak-20261217`.
+**Recheck around Dec 31:** Facebook views of the 09:00 posts, Instagram 18:00, and whether classic reels do worse than full-screen ones.
+
+---
+
 ## 2026-12-17 01:35 New York: no reels for days; Instagram retry, stuck reels, 35-59 s (commit 23bce19)
 
 **Report:** "no reels for 5 days" on the Facebook Page, Instagram failing, views to check. Read-only audit first, then these fixes.
