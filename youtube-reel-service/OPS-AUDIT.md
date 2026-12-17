@@ -33,6 +33,16 @@ is a healthy day. The `body` of a row holds the details:
 | `posting` | posts published today and failed posts with their error code |
 | `wasted` | prompt tokens and speech-to-text minutes spent on campaigns that made no reel |
 
+## Quick check when "no reels are coming" (added 2026-12-17)
+
+1. `ops:report 7`: how many reels each day, and each campaign's error.
+2. "No OpenAI credits available": add credits at platform.openai.com (billing) and turn on auto-recharge.
+3. "Every moment ... rest": the newest videos were already tried and failed; new videos or a shorter `REEL_FAIL_REST_DAYS` (now 1) solve it.
+4. Reels made but not posted: compare `scores.overall` of `status: todo` reels with the channel's `minScore` (60, must not be above the daily bar).
+5. Facebook empty: it needs new YouTube reels (mirror) or unposted ones from the last 30 days (`fb:preview`). Old-layout reels are never sent.
+6. Instagram failed posts: `errorCode ig_upload_rejected` = refused on every retry. A few are normal; many in a row means look again.
+7. No phone alerts exist until `ALERT_WEBHOOK_URL` is set in the reel `.env.prod`.
+
 ## 2. What heals itself (no action needed)
 
 - **Topic choice uses real footage.** A topic about a person counts only mined moments that name that person

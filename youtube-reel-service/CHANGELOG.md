@@ -6,6 +6,42 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-17 01:35 New York: no reels for days; Instagram retry, stuck reels, 35-59 s (commit 23bce19)
+
+**Report:** "no reels for 5 days" on the Facebook Page, Instagram failing, views to check. Read-only audit first, then these fixes.
+
+**What was wrong (with the evidence):**
+| problem | evidence |
+|---|---|
+| OpenAI account ran out of credits | 6 daily campaigns "No OpenAI credits available" on Dec 15 and 16; last quota error Dec 16 08:00 NY. Nobody was told: `ALERT_WEBHOOK_URL` is not set |
+| Finished reels that could never post | the composer keeps daily reels from 60 (borderline tier 64), auto-publish needed 65: all 9 unposted reels scored exactly 64 |
+| Whole runs resting | `REEL_FAIL_REST_DAYS=3` with few new videos: "Every moment ... they rest" on Dec 9, 13, 14, 15, 16 |
+| Instagram rejections | `ProcessingFailedError: Request processing failed` (HTTP 400, "retriable": false), one try only. Reels over 60 s: 0 of 21 tries published; one 61 s reel was tried 12 times |
+| Facebook empty | it mirrors new YouTube reels; its backlog (last 30 days) was used up and lane slots were "empty" every day since Dec 7 |
+| Cookies | 31 days old |
+
+**Instagram test (Dec 17 00:30-01:30, upload only, never published):** the same file is taken once and refused minutes later, so the rejection is
+partly random: a published 39 s reel passed, then was refused; a 45 s cut passed while a 40 s file was refused. Re-encoding smaller did not help the
+61 s reel. Every file of 50 s or more made in the test was refused, but with random refusals that is not proof of a hard limit; the 60 s line rests on the 0 of 21
+history. **The 2026-11-26 note that extra upload headers caused "Request processing failed" was probably wrong** (same random error).
+
+**Changed:**
+- `publishing/instagram.publisher.ts`: a refused upload is retried in a **new** container, 3 per attempt (30 s, 90 s apart); then the publish service retries the post (up to 5 attempts). The error keeps Instagram's type; code `ig_upload_rejected` (it does not pause the lane).
+- `publishing/instagram-lane.service.ts`: mirror, extra and backlog skip reels over `INSTAGRAM_API_MAX_SEC` (60, `pipeline/reel-length.ts`) and reels with 2 posts refused after all retries (old one-try failures do not count).
+- `publishing/auto-plan.ts`: default `minScore` 65 -> 60, and the channel setting `autopublish:<channel>` set to 60 by hand (see below).
+- `config/config.ts`: `REEL_FAIL_REST_DAYS` 3 -> 1 (window ends 4 h early so the next morning's run is free); `REEL_FINAL_MIN_SEC`/`MAX` 40/90 -> **35/59** (the director aims 40-45 s). Only campaigns created after the deploy get the new length.
+- New YouTube cookies imported with `cookies:import` (tested against YouTube before saving).
+
+**Why 35-59 s:** YouTube median 3-day views since Nov 17: under 35 s 2,058 (n 29), 35-44 s 2,860 (n 18), 45-69 s 1,796 (n 13), 70-99 s 984 (n 3), 100 s+ 1,890 (n 7). Facebook did well at any length; Instagram takes nothing over 60 s. Client: reels need not be long.
+
+**Views at this date (median, 3 days):** Facebook 5,190 (week of Dec 7; 3,196 on Nov 23), Instagram 2,302 (3,086), YouTube 1,677 (best week 3,349, Nov 16). Personal prison stories with a concrete object or money lead; court and legal commentary trails.
+
+**Check:** `ops:report 3` (reels made, no "rest" failures); `ig:preview <channel>`; `reel_posts` with `platform: instagram` and `errorCode: ig_upload_rejected`; new campaigns' `settings.finalMinSec/finalMaxSec` = 35/59.
+**Undo:** `REEL_FAIL_REST_DAYS=3`, `REEL_FINAL_MIN_SEC=40`, `REEL_FINAL_MAX_SEC=90` in the reel `.env.prod` and restart; set the channel's `minScore` back to 65; `git revert 23bce19` for the Instagram part.
+**Not changed (waiting for a decision):** posting times; the quality bar; old-layout reels still stay off Facebook/Instagram; no phone alerts; server disk (88% used, 25 GB free: the owner will handle it).
+
+---
+
 ## 2026-12-09 Reels are 40-90 s, aiming for 45-60 s
 
 **Why:** audit of YouTube Shorts views at 3 days (Nov 17-Dec 9): the 8 most-viewed reels ever were all 28-43 s (top 33k). Median by length: under 45 s ~2,600
