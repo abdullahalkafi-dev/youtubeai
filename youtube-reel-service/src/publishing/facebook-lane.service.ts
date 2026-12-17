@@ -194,6 +194,7 @@ export class FacebookLaneService implements OnModuleInit {
 
   /** Reels with a YouTube post published inside the window and nothing on Facebook yet (see FACEBOOK_BACKLOG_ORDER for the order). */
   async backlogPool(channelId: string, now = new Date(), exclude: Set<string> = new Set()): Promise<Candidate[]> {
+    if (!this.lane.backlogPerDay) return []; // backlog switched off: new reels only
     const cid = new Types.ObjectId(channelId);
     const since = new Date(now.getTime() - this.lane.backlogDays * 86_400_000);
     const yt = await this.posts

@@ -6,6 +6,14 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-17 02:30 New York: Instagram posts new reels only, like Facebook
+
+**Why:** owner's choice: reels are made every day, so Instagram does not need the older ones.
+**What:** server `.env.prod` `INSTAGRAM_NEW_PER_DAY=4`, `INSTAGRAM_BACKLOG_PER_DAY=0` (was 3 and 2); `backlogPool` of both lanes returns nothing when the backlog is 0, so the extra slot cannot fall back to old reels and the app shows none waiting. This replaces the 18:00 / 19:30 Instagram times of the entry below: those were backlog slots and no longer run. Instagram now posts with each YouTube reel (07:00, 11:00, 21:00) plus one extra at 16:30. A reel Instagram still refuses after every retry is not tried again later.
+**Undo:** `INSTAGRAM_BACKLOG_PER_DAY=2`, remove `INSTAGRAM_NEW_PER_DAY`, restart the reel stack.
+
+---
+
 ## 2026-12-17 02:00 New York: owner's choices on Facebook volume, old layout and posting times
 
 **Why:** asked after the fix below; the owner answered. The client has made them responsible for views and they said to do what is best.

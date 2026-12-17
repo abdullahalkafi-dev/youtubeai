@@ -57,7 +57,8 @@ export function instagramLaneConfig(cfg: Pick<AppConfig, 'INSTAGRAM_AUTO' | 'INS
 
 /**
  * The Instagram lanes (client decision 2026-11-26): the same reels as Facebook, 3 new + 2 backlog a day, 5 in all, each at a random
- * time within INSTAGRAM_JITTER_MIN (2) minutes of its slot. Works on posts with platform 'instagram' and an `ig-*` source only; it never
+ * time within INSTAGRAM_JITTER_MIN (2) minutes of its slot. Since 2026-12-17 the server runs it with new reels only
+ * (INSTAGRAM_NEW_PER_DAY=4, INSTAGRAM_BACKLOG_PER_DAY=0). Works on posts with platform 'instagram' and an `ig-*` source only; it never
  * reads or changes a YouTube or Facebook post. INSTAGRAM_AUTO=off stops all of it; a problem on Instagram pauses only this lane.
  */
 @Injectable()
@@ -220,6 +221,7 @@ export class InstagramLaneService implements OnModuleInit {
 
   /** Reels with a YouTube post published inside the window and nothing on Instagram yet (same order as the Facebook backlog). */
   async backlogPool(channelId: string, now = new Date(), exclude: Set<string> = new Set()): Promise<Candidate[]> {
+    if (!this.lane.backlogPerDay) return []; // backlog switched off: new reels only
     const cid = new Types.ObjectId(channelId);
     const since = new Date(now.getTime() - this.lane.backlogDays * 86_400_000);
     const yt = await this.posts
