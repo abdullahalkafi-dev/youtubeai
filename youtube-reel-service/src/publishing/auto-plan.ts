@@ -42,7 +42,8 @@ export const DEFAULT_AUTO_SETTINGS: AutoSettings = {
   privacy: 'public',
   slots: DEFAULT_SLOTS,
   extraSlots: DEFAULT_EXTRA_SLOTS,
-  minScore: 65,
+  // Same as the daily quality bar (composer MIN_KEEP_DAILY). It was 65 while the composer kept reels from 60: nine reels scored 64 could never post.
+  minScore: 60,
   maxPerDay: 5,
   spacingMin: 60,
   pausedReason: null,

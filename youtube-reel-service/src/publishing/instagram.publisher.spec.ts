@@ -24,7 +24,7 @@ class FakeInstagram {
   calls: Array<{ method: string; url: string; headers: any; body?: any }> = [];
   statusCodes: string[] = ['IN_PROGRESS', 'FINISHED'];
   uploaded = false;
-  uploadFailures: Array<'network' | '503'> = [];
+  uploadFailures: Array<'network' | '503' | 'refused'> = [];
   publishError: Response | null = null;
   insights: Record<string, any> = { 'views,reach,saved,shares': { data: [{ name: 'views', values: [{ value: 1200 }] }, { name: 'reach', values: [{ value: 900 }] }, { name: 'saved', values: [{ value: 14 }] }, { name: 'shares', values: [{ value: 6 }] }] } };
 
@@ -37,6 +37,7 @@ class FakeInstagram {
       const f = this.uploadFailures.shift();
       if (f === 'network') throw new TypeError('fetch failed');
       if (f === '503') return gerr(503, 2);
+      if (f === 'refused') return json({ debug_info: { retriable: false, type: 'ProcessingFailedError', message: 'Request processing failed' } }, 400);
       this.uploaded = true;
       return json({ success: true, message: 'Upload successful.' });
     }
@@ -137,6 +138,22 @@ describe('InstagramPublisher.publish', () => {
     const out = await pub.publish({ channelId: 'c', metadata, ctx: ctxOf() });
     expect(out.externalId).toBe('18000000000000001');
     expect(fake.calls.filter((c) => c.url === `${GRAPH}/${IG}/media_publish`)).toHaveLength(1);
+  });
+
+  it('a refused upload is tried again in a new container and published once', async () => {
+    fake.uploadFailures = ['refused', 'refused'];
+    const ctx = ctxOf();
+    await pub.publish({ channelId: 'c', metadata, ctx });
+    expect(fake.calls.filter((c) => c.url === `${GRAPH}/${IG}/media`)).toHaveLength(3);
+    expect(ctx.saveSession).toHaveBeenCalledWith(null, 0); // the refused container is forgotten
+    expect(fake.calls.filter((c) => c.url === `${GRAPH}/${IG}/media_publish`)).toHaveLength(1);
+  });
+
+  it('gives up after three refused containers as a temporary failure that keeps the reason', async () => {
+    fake.uploadFailures = ['refused', 'refused', 'refused', 'refused'];
+    await expect(pub.publish({ channelId: 'c', metadata, ctx: ctxOf() })).rejects.toMatchObject({ kind: 'transient', code: 'ig_upload_rejected', message: expect.stringContaining('ProcessingFailedError') });
+    expect(fake.calls.filter((c) => c.url === URI)).toHaveLength(3);
+    expect(fake.calls.some((c) => c.url.endsWith('/media_publish'))).toBe(false);
   });
 
   it('fails with a media error when Instagram reports ERROR while processing', async () => {

@@ -285,7 +285,8 @@ describe('no length is written twice (the 100-here, 150-there problem)', () => {
   it('the platform limits come from the shared constant, and the renderer uses the shared pace', () => {
     for (const f of ['publishing/facebook.publisher.ts', 'publishing/instagram.publisher.ts']) {
       const text = read(path.join(src, f));
-      expect(text).toMatch(/maxDurationSec:\s*PLATFORM_LIMITS_SEC\./);
+      // Instagram: the measured API limit, which lives in the same file as the table.
+      expect(text).toMatch(/maxDurationSec:\s*(PLATFORM_LIMITS_SEC\.|INSTAGRAM_API_MAX_SEC)/);
       expect(text).not.toMatch(/maxDurationSec:\s*\d+/);
     }
     const renderer = read(path.join(src, 'pipeline/renderer.service.ts'));

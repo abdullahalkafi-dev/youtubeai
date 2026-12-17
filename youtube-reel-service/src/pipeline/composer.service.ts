@@ -51,6 +51,7 @@ type UsedRanges = Map<string, Array<[number, number]>>;
 const MIN_KEEP = 70;
 /** Daily campaigns: always make something — a lower bar (structure and safety checks unchanged) and a 30-day reuse cooldown. */
 const MIN_KEEP_DAILY = 60;
+const REST_SLACK_MS = 4 * 3_600_000;
 const DAILY_COOLDOWN_DAYS = 30;
 const MAX_ROUNDS = 3;
 
@@ -707,7 +708,8 @@ export class ComposerService {
   async restedMoments(campaign: { _id?: unknown; origin?: string; channelId: Types.ObjectId }): Promise<Set<string>> {
     const days = this.cfg.REEL_FAIL_REST_DAYS;
     if (!days || campaign.origin !== 'daily') return new Set();
-    const since = new Date(Date.now() - days * 86_400_000);
+    // A few hours short of the full days, so a "1 day" rest is over when the next morning's run starts at the same time.
+    const since = new Date(Date.now() - days * 86_400_000 + REST_SLACK_MS);
     const rows = await this.campaigns
       .find({ channelId: campaign.channelId, origin: 'daily', status: 'failed', createdAt: { $gte: since }, ...(campaign._id ? { _id: { $ne: campaign._id } } : {}) })
       .select('shownMomentIds')

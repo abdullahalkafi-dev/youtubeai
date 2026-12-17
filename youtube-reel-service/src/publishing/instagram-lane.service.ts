@@ -9,9 +9,10 @@ import { ReelSetting, ReelSettingDocument } from '../db/schemas/reel-misc.schema
 import { Reel, ReelDocument } from '../db/schemas/reel.schema';
 import { SharedChannel, SharedChannelDocument, SourceVideo, SourceVideoDocument } from '../db/schemas/shared.readonly';
 import { nyDayRange } from '../pipeline/ops-report';
+import { INSTAGRAM_API_MAX_SEC } from '../pipeline/reel-length';
 import { DEFAULT_AUTO_SETTINGS, gateReason, jitterRunAt, MIN_GAP_MIN, nyToUtc, seededRandom } from './auto-plan';
 import { backlogOrder, BacklogRow, countsOf, DayCounts, dueSlots, facebookMetadata, laneCaps, LaneConfig, laneConfig, LanePostRow, LaneSlot, laneSlots, laneTrouble, RETENTION_MIN_VIEWS, totalOf } from './facebook-lane';
-import { InstagramPublisher } from './instagram.publisher';
+import { InstagramPublisher, UPLOAD_REFUSED } from './instagram.publisher';
 import { PublishService } from './publish.service';
 import { INSTAGRAM_LANE_SOURCES, InstagramLaneSource, PostMetadata } from './types';
 
@@ -21,6 +22,8 @@ const dayKey = (channelId: string, date: string) => `instagram-lane-day:${channe
 const LEAD_MS = 3 * 60_000;
 const MAX_TRIES = 12;
 const NEWEST_STOCK_DAYS = 10;
+/** A reel whose posts failed this often with every upload try refused is left alone (one stuck reel took 9 slots, Dec 11-13 2026). */
+export const MAX_REFUSED_POSTS = 2;
 /** A mirror goes out this long (a random 2 to 6 minutes) after the YouTube post, so it is never the same second as the Facebook one. */
 const MIRROR_DELAY_MIN = [2, 6] as const;
 
@@ -155,6 +158,20 @@ export class InstagramLaneService implements OnModuleInit {
     return !!(await this.posts.exists({ reelId: new Types.ObjectId(reelId), platform: 'instagram', status: { $nin: ['cancelled', 'failed'] } }));
   }
 
+  /** The reels Instagram can take: not longer than the API accepts, and not one it has kept refusing. */
+  private async fitsInstagram(reelIds: string[]): Promise<Set<string>> {
+    if (!reelIds.length) return new Set();
+    const oids = reelIds.map((i) => new Types.ObjectId(i));
+    const [reels, refused] = await Promise.all([
+      this.reels.find({ _id: { $in: oids } }).select('durationSec').lean(),
+      this.posts.find({ reelId: { $in: oids }, platform: 'instagram', status: 'failed', errorCode: { $in: [UPLOAD_REFUSED, 'processing_error'] } }).select('reelId').lean(),
+    ]);
+    const tooLong = new Set(reels.filter((r) => (r.durationSec ?? 0) > INSTAGRAM_API_MAX_SEC).map((r) => String(r._id)));
+    const count = new Map<string, number>();
+    for (const p of refused) count.set(String(p.reelId), (count.get(String(p.reelId)) ?? 0) + 1);
+    return new Set(reelIds.filter((id) => !tooLong.has(id) && (count.get(id) ?? 0) < MAX_REFUSED_POSTS));
+  }
+
   // ------------------------------------------------------------------ the mirror
 
   /** A YouTube post just went live: post the same reel to Instagram a few minutes later (once per reel, only after go-live). */
@@ -167,6 +184,7 @@ export class InstagramLaneService implements OnModuleInit {
     if (!laneCaps(this.lane, await this.dayCounts(p.channelId, nyDate(now))).mirror) return 'skipped';
     if (await this.onInstagram(p.reelId)) return 'skipped';
     if (!(await this.publish.lookAllowedIds([p.reelId])).has(p.reelId)) return 'skipped'; // classic / no-look reels stay on YouTube only
+    if (!(await this.fitsInstagram([p.reelId])).has(p.reelId)) return 'skipped';
     const yt = await this.posts.findById(p.id).select('metadata').lean();
     if (!yt?.metadata) return 'skipped';
     const [lo, hi] = MIRROR_DELAY_MIN;
@@ -227,7 +245,8 @@ export class InstagramLaneService implements OnModuleInit {
     }));
     const ordered = backlogOrder(rows, blocked, now, this.lane.backlogDays, this.lane.backlogOrder);
     const lookOk = await this.publish.lookAllowedIds(ordered.map((r) => r.reelId)); // only full-screen reels (SOCIAL_LOOK_ONLY)
-    return ordered.filter((r) => lookOk.has(r.reelId)).map((r) => ({
+    const fits = await this.fitsInstagram(ordered.map((r) => r.reelId));
+    return ordered.filter((r) => lookOk.has(r.reelId) && fits.has(r.reelId)).map((r) => ({
       reelId: r.reelId,
       score: r.retention ?? null,
       metadata: facebookMetadata(r.metadata),
@@ -253,8 +272,9 @@ export class InstagramLaneService implements OnModuleInit {
     const taken = await this.posts.find({ reelId: { $in: rows.map((r) => r._id) }, platform: { $in: ['youtube', 'instagram'] }, status: { $nin: ['cancelled', 'failed'] } }).select('reelId').lean();
     const used = new Set([...taken.map((p) => String(p.reelId)), ...exclude]);
     const lookOk = await this.publish.lookAllowedIds(rows.map((r) => String(r._id))); // only full-screen reels (SOCIAL_LOOK_ONLY)
+    const fits = await this.fitsInstagram(rows.map((r) => String(r._id)));
     return rows
-      .filter((r) => !used.has(String(r._id)) && lookOk.has(String(r._id)))
+      .filter((r) => !used.has(String(r._id)) && lookOk.has(String(r._id)) && fits.has(String(r._id)))
       .filter((r) => !gateReason({ score: r.scores?.overall ?? null, verdict: r.critique?.verdict ?? null, preflightErrors: [], hasActivePost: false, minScore }))
       .map((r) => ({ reelId: String(r._id), score: r.scores?.overall ?? null, title: r.packaging?.title || r.concept || 'Reel', youtubeUrl: null }));
   }

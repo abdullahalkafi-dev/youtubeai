@@ -22,7 +22,12 @@ import { buildTimeline, PaceOptions } from './timeline';
  * was not tested. Instagram takes up to 15 minutes; 180 keeps one file for all.
  */
 export const PLATFORM_LIMITS_SEC = { youtube: 180, facebook: 180, instagram: 180 } as const;
-/** The smallest of them: the one limit a reel has to respect to go everywhere. */
+/**
+ * The longest reel Instagram's publishing API has actually taken from us (measured, not documented: Meta's page says 15 minutes).
+ * Nov 26 - Dec 16 2026: 0 of 21 tries over 60 s were published (13 different reels). Longer reels are kept off Instagram.
+ */
+export const INSTAGRAM_API_MAX_SEC = 60;
+/** The smallest of the platform limits: the one a reel has to respect to go everywhere. */
 export const PLATFORM_REEL_MAX_SEC = Math.min(...Object.values(PLATFORM_LIMITS_SEC));
 /** A reel's maximum stays this far under that (YouTube counts the file's own length: 180.0 s would already be a normal video). */
 export const LENGTH_SAFETY_SEC = 5;

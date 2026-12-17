@@ -90,7 +90,8 @@ const EnvSchema = z.object({
   REEL_TOKEN_BUDGET: int(3_000_000),
   REEL_RANGE_COOLDOWN_DAYS: int(120),
   // Moments the director was shown in a daily campaign that made no reel rest this many days (0 = off): Dec 3-6 2026 the same footage was retried every day (about 60% of the tokens spent on campaigns that made nothing).
-  REEL_FAIL_REST_DAYS: int(3),
+  // 3 -> 1 on 2026-12-17: with few new videos every usable moment was resting and whole runs made nothing (Dec 9-16).
+  REEL_FAIL_REST_DAYS: int(1),
   REEL_MIN_FREE_DISK_GB: int(10),
   REEL_DOWNLOAD_DAILY_CAP: int(40),
   REEL_SOURCE_CACHE_GB: int(40),
@@ -113,8 +114,9 @@ const EnvSchema = z.object({
   // Decision 2026-12-09 (audit Nov 17-Dec 9, YouTube views at 3 days): all 8 best reels ever were 28-43 s; under 45 s median ~2,600, 45-70 s ~2,900,
   // 70-100 s ~1,000, over 100 s ~1,900; since the 2-3 minute switch the median fell to ~1,600, and Instagram refused every reel over ~60 s.
   // So 40-90 s, and the prompts AIM for the short part of it (reel-length.ts aimRange: 45-60 s) and go longer only when the story needs it.
-  REEL_FINAL_MIN_SEC: int(40),
-  REEL_FINAL_MAX_SEC: int(90),
+  // 40-90 -> 35-59 on 2026-12-17 (client: reels need not be long). Instagram's API took nothing over 60 s, and YouTube's best reels are under 45 s.
+  REEL_FINAL_MIN_SEC: int(35),
+  REEL_FINAL_MAX_SEC: int(59),
   // Measure word times on the reel's own audio (one short transcription per render) so cuts, captions and pictures sit on the voice.
   REEL_STT_REALIGN: bool(true),
   // Ending sound effect: one recorded, license-free file (assets/sfx) plays in a short tail after the last word.

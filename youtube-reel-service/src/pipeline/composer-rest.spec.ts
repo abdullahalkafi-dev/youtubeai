@@ -25,8 +25,9 @@ describe('footage that gave no reel rests for a few days (Dec 2026: the same vid
     const q = find.mock.calls[0][0];
     expect(q).toMatchObject({ channelId, origin: 'daily', status: 'failed', _id: { $ne: campaignId } });
     const ageMs = Date.now() - q.createdAt.$gte.getTime();
-    expect(ageMs).toBeGreaterThan(3 * 86_400_000 - 5000);
-    expect(ageMs).toBeLessThan(3 * 86_400_000 + 5000);
+    const window = 3 * 86_400_000 - 4 * 3_600_000; // ends a few hours early, so the next morning's run is free again
+    expect(ageMs).toBeGreaterThan(window - 5000);
+    expect(ageMs).toBeLessThan(window + 5000);
   });
 
   it('a manual campaign (the client chose the footage) is never limited, and nothing is read', async () => {
@@ -56,10 +57,11 @@ describe('footage that gave no reel rests for a few days (Dec 2026: the same vid
 });
 
 describe('the story decides the length (client, 2026-12-06)', () => {
-  it('the default finished range is 40-90 s (decision 2026-12-09) and ends under the platform line', () => {
+  it('the default finished range is 35-59 s (decision 2026-12-17) and stays inside what Instagram takes', () => {
     const cfg = fs.readFileSync(path.resolve(__dirname, '..', 'config', 'config.ts'), 'utf8');
-    expect(cfg).toMatch(/REEL_FINAL_MIN_SEC: int\(40\)/);
-    expect(cfg).toMatch(/REEL_FINAL_MAX_SEC: int\(90\)/);
+    expect(cfg).toMatch(/REEL_FINAL_MIN_SEC: int\(35\)/);
+    expect(cfg).toMatch(/REEL_FINAL_MAX_SEC: int\(59\)/);
+    expect(aimRange(35, 59)).toEqual({ min: 40, max: 45 });
   });
 
   it('the director is told not to stitch or stretch, and to aim for 45-60 s inside 40-90 s', () => {

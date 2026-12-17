@@ -8,7 +8,7 @@ import { buildInstagramCaption } from './instagram-caption';
 import { MetaTokenProvider } from './meta-token.provider';
 import { preflightChecks } from './preflight';
 import { PublisherRegistry } from './registry';
-import { PLATFORM_LIMITS_SEC } from '../pipeline/reel-length';
+import { INSTAGRAM_API_MAX_SEC } from '../pipeline/reel-length';
 import { AccountStatus, Issue, MetricSample, PostMetadata, PublishContext, PublishError, PublishOutcome, Publisher, PublisherCapabilities, ReelFacts, VerifyResult } from './types';
 
 const GRAPH = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
@@ -18,6 +18,14 @@ const FOLLOWERS_TTL_MS = 10 * 60_000;
 /** Meta: "Instagram accounts are limited to 100 API-published posts within a 24-hour moving period" (Instagram content publishing guide). */
 export const INSTAGRAM_POSTS_PER_24H = 100;
 const MAX_UPLOAD_ATTEMPTS = 4;
+/**
+ * Instagram refuses some uploads with "ProcessingFailedError / Request processing failed" at random: the same file is taken on another try
+ * (Dec 2026: about 1 upload in 3 of reels under 60 s). A refused upload is tried again in a NEW container, this many containers per attempt,
+ * with a pause before each new one; the post itself is then retried by the publish service like any temporary failure.
+ */
+export const UPLOAD_CONTAINERS = 3;
+const CONTAINER_RETRY_MS = [30_000, 90_000];
+export const UPLOAD_REFUSED = 'ig_upload_rejected';
 /** After the bytes are sent Instagram processes the video; it is checked about every 10 s for this long, then the job retries later. */
 const PROCESS_WAIT_MS = 6 * 60_000;
 const PROCESS_POLL_MS = 10_000;
@@ -25,11 +33,11 @@ const PROCESS_POLL_MS = 10_000;
 /**
  * Limits, from Meta's Instagram reel specification (developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/media):
  * MP4/MOV, H264 or HEVC, AAC, 23-60 fps, aspect ratio 0.01:1 to 10:1 (9:16 recommended), 3 seconds to 15 minutes, 300 MB, caption 2200 characters
- * and 30 hashtags. Our reels are 9:16 and at most 90 seconds, so 90 is the guard used here (the platform would take far more).
+ * and 30 hashtags. The length guard is not Meta's 15 minutes but what the API has really accepted from us (INSTAGRAM_API_MAX_SEC).
  */
 const CAPABILITIES: PublisherCapabilities = {
   label: 'Instagram Reels',
-  maxDurationSec: PLATFORM_LIMITS_SEC.instagram,
+  maxDurationSec: INSTAGRAM_API_MAX_SEC,
   aspect: 'vertical',
   maxFileMB: 300,
   descriptionMax: 2200,
@@ -200,17 +208,30 @@ export class InstagramPublisher implements Publisher, OnModuleInit {
       }
     }
 
-    if (!containerId) {
-      if (await ctx.shouldCancel()) throw new PublishError('cancelled', 'Cancelled by user');
-      const created = await this.post(`${GRAPH}/${encodeURIComponent(igId)}/media`, { media_type: 'REELS', upload_type: 'resumable', caption, access_token: accessToken });
-      containerId = String(created.id ?? '');
-      if (!containerId) throw new PublishError('fatal', 'Instagram did not return a container id for the upload');
-      uri = typeof created.uri === 'string' && created.uri ? created.uri : `${RUPLOAD}/${containerId}`;
-      await ctx.saveSession(uri, 0);
-      uploaded = false;
+    for (let n = 1; ; n++) {
+      if (!containerId) {
+        if (await ctx.shouldCancel()) throw new PublishError('cancelled', 'Cancelled by user');
+        const created = await this.post(`${GRAPH}/${encodeURIComponent(igId)}/media`, { media_type: 'REELS', upload_type: 'resumable', caption, access_token: accessToken });
+        containerId = String(created.id ?? '');
+        if (!containerId) throw new PublishError('fatal', 'Instagram did not return a container id for the upload');
+        uri = typeof created.uri === 'string' && created.uri ? created.uri : `${RUPLOAD}/${containerId}`;
+        await ctx.saveSession(uri, 0);
+        uploaded = false;
+      }
+      if (uploaded) break;
+      try {
+        await this.sendBytes(uri as string, accessToken, ctx);
+        break;
+      } catch (err) {
+        if (!(err instanceof PublishError) || err.code !== UPLOAD_REFUSED) throw err;
+        // A refused container is never reused.
+        await ctx.saveSession(null, 0);
+        uri = null;
+        containerId = null;
+        if (n >= UPLOAD_CONTAINERS) throw err;
+        await this.sleep(CONTAINER_RETRY_MS[n - 1]);
+      }
     }
-
-    if (!uploaded) await this.sendBytes(uri as string, accessToken, ctx);
     await ctx.saveSession(uri as string, ctx.fileSize);
     if (await ctx.shouldCancel()) throw new PublishError('cancelled', 'Cancelled by user');
 
@@ -277,18 +298,23 @@ export class InstagramPublisher implements Publisher, OnModuleInit {
       try {
         const res = await this.call(uri, {
           method: 'POST',
-          // Exactly the three headers Meta documents: adding Content-Type / Content-Length made Instagram answer "Request processing failed" (checked live 2026-11-26).
+          // Exactly the three headers Meta documents.
           headers: { Authorization: `OAuth ${token}`, offset: '0', file_size: String(ctx.fileSize) },
           body: new Uint8Array(buf),
           signal: AbortSignal.timeout(600_000),
         });
         const body: any = await res.json().catch(() => ({}));
+        // Instagram says retriable:false, but the same file is accepted on another try (see UPLOAD_CONTAINERS).
+        if (body?.debug_info?.type === 'ProcessingFailedError') {
+          throw new PublishError('transient', `Instagram refused the upload: ${body.debug_info.message ?? 'processing failed'} (ProcessingFailedError, HTTP ${res.status})`, UPLOAD_REFUSED, res.status);
+        }
         if (!res.ok || body?.error) throw classifyInstagramError(res.status, body?.error ? body : { error: { message: body?.debug_info?.message ?? `Upload failed (HTTP ${res.status})`, is_transient: body?.debug_info?.retriable === true } });
         if (body?.success === false) throw new PublishError('transient', 'Instagram did not confirm the upload');
         return;
       } catch (err) {
         const pe = err instanceof PublishError ? err : new PublishError('transient', (err as Error).message);
-        if (pe.kind !== 'transient' || attempt >= MAX_UPLOAD_ATTEMPTS) throw pe;
+        // A refused upload goes straight back to publish(), which opens a new container.
+        if (pe.kind !== 'transient' || pe.code === UPLOAD_REFUSED || attempt >= MAX_UPLOAD_ATTEMPTS) throw pe;
         await this.sleep(backoffMs(attempt));
       }
     }
