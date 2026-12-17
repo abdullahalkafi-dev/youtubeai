@@ -6,7 +6,7 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
-## 2026-12-17 02:30 New York: Instagram posts new reels only, like Facebook
+## 2026-12-17 01:50 New York: Instagram posts new reels only, like Facebook
 
 **Why:** owner's choice: reels are made every day, so Instagram does not need the older ones.
 **What:** server `.env.prod` `INSTAGRAM_NEW_PER_DAY=4`, `INSTAGRAM_BACKLOG_PER_DAY=0` (was 3 and 2); `backlogPool` of both lanes returns nothing when the backlog is 0, so the extra slot cannot fall back to old reels and the app shows none waiting. This replaces the 18:00 / 19:30 Instagram times of the entry below: those were backlog slots and no longer run. Instagram now posts with each YouTube reel (07:00, 11:00, 21:00) plus one extra at 16:30. A reel Instagram still refuses after every retry is not tried again later.
@@ -14,7 +14,7 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
-## 2026-12-17 02:00 New York: owner's choices on Facebook volume, old layout and posting times
+## 2026-12-17 01:45 New York: owner's choices on Facebook volume, old layout and posting times
 
 **Why:** asked after the fix below; the owner answered. The client has made them responsible for views and they said to do what is best.
 
@@ -46,7 +46,7 @@ YouTube's times (07:00, 11:00, 21:00) are unchanged: no hour is clearly better t
 | Facebook empty | it mirrors new YouTube reels; its backlog (last 30 days) was used up and lane slots were "empty" every day since Dec 7 |
 | Cookies | 31 days old |
 
-**Instagram test (Dec 17 00:30-01:30, upload only, never published):** the same file is taken once and refused minutes later, so the rejection is
+**Instagram test (Dec 17, about 01:00-01:30, upload only, never published):** the same file is taken once and refused minutes later, so the rejection is
 partly random: a published 39 s reel passed, then was refused; a 45 s cut passed while a 40 s file was refused. Re-encoding smaller did not help the
 61 s reel. Every file of 50 s or more made in the test was refused, but with random refusals that is not proof of a hard limit; the 60 s line rests on the 0 of 21
 history. **The 2026-11-26 note that extra upload headers caused "Request processing failed" was probably wrong** (same random error).
