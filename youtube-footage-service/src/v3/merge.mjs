@@ -1,21 +1,22 @@
 // Step MERGE (words and news asks): every clip the page shows, joined into ONE video, in the order the page shows them.
 // The clips keep their own sound (levelled to the same loudness) and carry a small "Source: channel" line.
 // It is an extra: a problem here must never change the job's result (run.mjs ignores errors from this step).
-// Violent or abusive footage (marked "Sensitive" on the page) is left out, like in the background loop.
+// Only clips whose PICTURES the check found violent or abusive are left out. A news report that merely has "killed" in its
+// title stays (crime news would otherwise often leave nothing to join); the page still tags it "Sensitive".
 // broll / visuals asks keep their own silent background loop (loop.mjs); nothing about it changes.
 import fs from 'node:fs';
 import path from 'node:path';
-import { sh, mkdir, pool } from './lib.mjs';
+import { sh, mkdir, pool, readJson } from './lib.mjs';
 import { buildResult } from '../result.mjs';
 
 export const MERGE = { maxClips: 40, maxSeconds: 25 * 60, parallel: 2, partTimeoutMs: 6 * 60_000, font: '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf' };
 
 /** The page's clips in page order (sections in order, strong first inside each), without sensitive ones or repeats. */
-export function mergeList(result, { maxClips, maxSeconds } = MERGE) {
+export function mergeList(result, { maxClips, maxSeconds } = MERGE, violent = new Set()) {
   const clips = []; const seen = new Set(); let seconds = 0;
   for (const s of result?.sections || []) {
     for (const c of s.clips || []) {
-      if (!c.file || c.sensitive || seen.has(c.id)) continue;
+      if (!c.file || violent.has(c.id) || seen.has(c.id)) continue;
       if (clips.length >= maxClips || seconds + (c.seconds || 0) > maxSeconds) continue;
       seen.add(c.id); clips.push(c); seconds += c.seconds || 0;
     }
@@ -31,7 +32,9 @@ export function partFilter(textFile) {
 
 export async function merge(job) {
   const result = buildResult(job.dir);
-  const { clips } = mergeList(result);
+  const judged = readJson(path.join(job.dir, 'judge.json'), { clips: [] });
+  const violent = new Set((judged.clips || []).filter((c) => (c.judge?.problems || []).some((p) => p === 'graphic_violence_or_drugs' || p === 'violence_or_abuse')).map((c) => c.id));
+  const { clips } = mergeList(result, MERGE, violent);
   if (clips.length < 2) { job.log(`merge: ${clips.length} usable clip(s), nothing to join`); return { file: null, funnel: { shots: clips.length, seconds: 0 } }; }
   const dir = mkdir(path.join(job.dir, 'loop'));
   const t0 = Date.now();

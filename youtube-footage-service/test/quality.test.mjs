@@ -61,11 +61,13 @@ import { mergeList, partFilter } from '../src/v3/merge.mjs';
 test('merge: page order, no sensitive clips, no repeats, caps', () => {
   const c = (id, seconds, o = {}) => ({ id, file: `clips/${id}.mp4`, seconds, ...o });
   const result = { sections: [{ clips: [c('a', 30), c('b', 20, { sensitive: true }), c('c', 40)] }, { clips: [c('a', 30), c('d', 50)] }] };
-  const r = mergeList(result, { maxClips: 10, maxSeconds: 1000 });
+  const r = mergeList(result, { maxClips: 10, maxSeconds: 1000 }, new Set(['b']));
   assert.deepEqual(r.clips.map((x) => x.id), ['a', 'c', 'd']);
   assert.equal(r.seconds, 120);
-  assert.deepEqual(mergeList(result, { maxClips: 2, maxSeconds: 1000 }).clips.map((x) => x.id), ['a', 'c']);
-  assert.deepEqual(mergeList(result, { maxClips: 10, maxSeconds: 80 }).clips.map((x) => x.id), ['a', 'c']);
+  // a clip tagged sensitive only by its title is kept when its pictures are fine
+  assert.deepEqual(mergeList(result, { maxClips: 10, maxSeconds: 1000 }).clips.map((x) => x.id), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(mergeList(result, { maxClips: 2, maxSeconds: 1000 }, new Set(['b'])).clips.map((x) => x.id), ['a', 'c']);
+  assert.deepEqual(mergeList(result, { maxClips: 10, maxSeconds: 80 }, new Set(['b'])).clips.map((x) => x.id), ['a', 'c']);
   assert.deepEqual(mergeList(null).clips, []);
 });
 test('merge: every part is 1280x720 30 fps, source line only when there is a channel', () => {
