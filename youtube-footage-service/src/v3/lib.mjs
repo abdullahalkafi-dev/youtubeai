@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { withSharedCookies } from './cookies.mjs';
 
 export const REPLAY = process.env.REPLAY === '1';
 export const CFG = {
@@ -26,7 +27,7 @@ export const CFG = {
   searchCache: '/lab/runs/v2/search/cache', // written by live runs, read ONLY in REPLAY
   mediaCache: '/lab/work/cache', // caps_<id>.json (working copy) and v_<id>/src.mp4
   llmCache: '/lab/runs/v3/llm-cache',
-  cookies: '/lab/work/cookies.txt', // the lab's own cookies, never the live reel service's
+  // YouTube login: the one shared copy the reel service stores (cookies.mjs); the old /lab/work/cookies.txt is no longer read
   mongoUrl: process.env.FOOTAGE_MONGO_URL || 'mongodb://mongodb:27017',
   mongoDb: 'youtube_ai',
   transcripts: 'footage_transcripts',
@@ -226,16 +227,16 @@ export async function webChannelSearch(L, channelId, q, n = 25) {
   return tapi(L, 'channel_search', 'channel/search', { channel: channelId, q });
 }
 /**
- * Exact upload dates for a few videos (3 s each with the service's cookies and pot sidecar), 4 at a time. Never fails the job.
+ * Exact upload dates for a few videos (3 s each with the shared YouTube login and the pot sidecar), 4 at a time. Never fails the job.
  * Returns Map(videoId -> {ageDays, age, date}).
  */
 export async function videoDates(L, ids) {
   const out = new Map(); if (REPLAY || !ids.length) return out;
-  const base = [...(fs.existsSync(CFG.cookies) ? ['--cookies', CFG.cookies] : []), '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(upload_date)s'];
+  const base = ['--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--skip-download', '--print', '%(upload_date)s'];
   await pool(ids, 4, async (id) => {
     const t = Date.now();
     try {
-      const { out: o } = await sh('yt-dlp', [...base, `https://www.youtube.com/watch?v=${id}`], { timeoutMs: 45_000 });
+      const { out: o } = await withSharedCookies((cookieArgs) => sh('yt-dlp', [...cookieArgs, ...base, `https://www.youtube.com/watch?v=${id}`], { timeoutMs: 45_000 }));
       const m = o.trim().match(/^(\d{4})(\d{2})(\d{2})$/); if (!m) return;
       const d = Math.max(0, Math.round((Date.now() - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 864e5));
       out.set(id, { ageDays: d, date: `${m[1]}-${m[2]}-${m[3]}`, age: d < 1 ? 'today' : d < 31 ? `${d} day${d === 1 ? '' : 's'} ago` : d < 365 ? `${Math.round(d / 30)} months ago` : `${Math.round(d / 365)} year${Math.round(d / 365) === 1 ? '' : 's'} ago` });

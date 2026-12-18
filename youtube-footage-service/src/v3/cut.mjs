@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sh, sleep, mkdir, readJson, norm, CFG, REPLAY } from './lib.mjs';
+import { withSharedCookies } from './cookies.mjs';
 
 const LIMITS = { words: [20, 3], news: [8, 2], broll: [32, 6], visuals: [32, 6] }; // [clips, per video]
 const REFS = '/lab/fixtures/refs';
@@ -24,9 +25,9 @@ export async function ensureVideo(job, videoId, { headSec = 0, totalSec = 0 } = 
   job.L.check('download');
   await sleep(4000 + Math.random() * 8000); // pacing, same as v1/v2
   const t = Date.now();
-  // cookies are optional (the service's own file, never the reel service's); PO tokens come from the service's own pot sidecar
-  await sh('yt-dlp', [...(fs.existsSync(CFG.cookies) ? ['--cookies', CFG.cookies] : []), '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--retries', '3', ...(head ? ['--download-sections', `*0-${headSec}`] : []),
-    '-f', 'bv*[height<=720][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b', '--merge-output-format', 'mp4', '-o', src, `https://www.youtube.com/watch?v=${videoId}`], { timeoutMs: head ? 5 * 60_000 : 40 * 60_000 }); // a head section that stalls is given up on after 5 min (the scan carries on without that video)
+  // the ONE shared YouTube login (cookies.mjs, read-only copy); PO tokens come from the service's own pot sidecar
+  await withSharedCookies((cookieArgs) => sh('yt-dlp', [...cookieArgs, '--config-locations', '/etc/yt-dlp-pot.conf', '--no-warnings', '--no-playlist', '--retries', '3', ...(head ? ['--download-sections', `*0-${headSec}`] : []),
+    '-f', 'bv*[height<=720][vcodec^=avc1]+ba/bv*[height<=720]+ba/b[height<=720]/b', '--merge-output-format', 'mp4', '-o', src, `https://www.youtube.com/watch?v=${videoId}`], { timeoutMs: head ? 5 * 60_000 : 40 * 60_000 })); // a head section that stalls is given up on after 5 min (the scan carries on without that video)
   job.L.add({ stage: 'download', kind: 'download', seconds: (Date.now() - t) / 1000 });
   return src;
 }
