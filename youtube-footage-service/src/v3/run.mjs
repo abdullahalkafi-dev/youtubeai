@@ -6,7 +6,7 @@
 //   node src/v3/run.mjs <jobId> --until group                stop after a step
 //   node src/v3/run.mjs <jobId> --score                      compare the judge with labels.json
 // Paths by ask type (doc 18):
-//   words, news     research -> read -> group -> cut -> judge -> review -> page
+//   words, news     research -> read -> group -> cut -> judge -> review -> merge (one joined video) -> page
 //   broll, visuals  research -> scan -> cut -> judge -> loop -> review -> page   (no transcripts)
 //   original        research -> page                                            (no transcripts, no downloads)
 // env: REPLAY=1 (saved data only, no TranscriptAPI, no downloads), LLM_REUSE=1 (reuse saved model answers),
@@ -20,6 +20,7 @@ import { group } from './group.mjs';
 import { cut } from './cut.mjs';
 import { judge } from './judge.mjs';
 import { loop } from './loop.mjs';
+import { merge } from './merge.mjs';
 import { review, score } from './review.mjs';
 import { page } from './page.mjs';
 
@@ -56,6 +57,8 @@ try {
     const J = C && await run('judge', () => judge(job, C, R));
     const Lp = J && (type === 'broll' || type === 'visuals') ? await run('loop', () => loop(job, J, R)) : null;
     if (J) await run('review', () => review(job, J, R));
+    // words / news: one extra video with every clip joined (an extra: it can never fail the job)
+    if (J && (type === 'words' || type === 'news')) { try { await run('merge', () => merge(job)); } catch (e) { job.warn('merge skipped: ' + String(e.message || e).slice(0, 200)); } }
     if (J) await run('page', () => page(job, J, R, Lp));
   }
 } catch (e) {

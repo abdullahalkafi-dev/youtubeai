@@ -323,16 +323,16 @@ export function FootageCard({ jobId, where = 'chat', onMore }: { jobId: string; 
           {job.loop && (
             <div>
               <div className="flex items-baseline gap-2">
-                <span className="text-[13px] font-semibold text-gray-900 dark:text-gray-100">Background loop ({mmss(job.loop.seconds)}, no sound)</span>
+                <span className="text-[13px] font-semibold text-gray-900 dark:text-gray-100">{job.loop.sound ? `All clips in one video (${mmss(job.loop.seconds)})` : `Background loop (${mmss(job.loop.seconds)}, no sound)`}</span>
                 <a href={footageFileUrl(job.loop.file, true)} className="ml-auto inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline">
                   <Download className="w-3.5 h-3.5" /> Download
                 </a>
               </div>
               <div className="text-xs text-gray-500 mb-1">
-                {job.loop.shots} shots from {job.loop.videos} videos
-                {job.loop.short ? ` · only ${mmss(job.loop.seconds)} of clean footage was found` : ''}
+                {job.loop.shots} {job.loop.sound ? 'clips' : 'shots'} from {job.loop.videos} videos
+                {job.loop.short && !job.loop.sound ? ` · only ${mmss(job.loop.seconds)} of clean footage was found` : ''}
               </div>
-              <video controls playsInline loop muted preload="metadata" src={footageFileUrl(job.loop.file)} className="w-full max-w-3xl aspect-video rounded-lg bg-black" />
+              <video controls playsInline loop={!job.loop.sound} muted={!job.loop.sound} preload="metadata" src={footageFileUrl(job.loop.file)} className="w-full max-w-3xl aspect-video rounded-lg bg-black" />
             </div>
           )}
 

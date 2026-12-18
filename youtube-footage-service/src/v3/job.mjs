@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Ledger, mkdir, readJson, writeJson, REPLAY } from './lib.mjs';
 
-// words/news: research read group cut judge review page | broll/visuals: research scan cut judge loop review page | original: research page
-export const STEPS = ['research', 'read', 'scan', 'group', 'cut', 'judge', 'loop', 'review', 'page'];
+// words/news: research read group cut judge review merge page | broll/visuals: research scan cut judge loop review page | original: research page
+export const STEPS = ['research', 'read', 'scan', 'group', 'cut', 'judge', 'loop', 'review', 'merge', 'page'];
 
 export class Job {
   constructor(id, ask, { context = null, type = null } = {}) {

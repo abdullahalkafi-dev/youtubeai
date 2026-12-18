@@ -69,10 +69,11 @@ export function buildResult(dir) {
   out.shown = clips.length;
   out.strong = clips.filter((c) => c.final === 'KEEP').length;
 
-  const lp = readJson(path.join(dir, 'loop.json'));
-  if ((type === 'broll' || type === 'visuals') && lp?.file && fs.existsSync(path.join(dir, lp.file))) {
+  // broll / visuals: the silent background loop; words / news: every clip joined into one video, with sound
+  const lp = readJson(path.join(dir, (type === 'words' || type === 'news') ? 'merge.json' : 'loop.json'));
+  if (lp?.file && fs.existsSync(path.join(dir, lp.file))) {
     const f = lp.funnel || {};
-    out.loop = { file: lp.file, seconds: Math.round(f.seconds || 0), shots: f.shots || 0, videos: f.videos || 0, target: f.target || 0, short: !!(f.target && f.seconds < f.target * 0.8) };
+    out.loop = { file: lp.file, seconds: Math.round(f.seconds || 0), shots: f.shots || 0, videos: f.videos || 0, target: f.target || 0, short: !!(f.target && f.seconds < f.target * 0.8), sound: !!lp.sound };
   }
 
   // honest notes (never ops talk): what is missing, what is uncertain

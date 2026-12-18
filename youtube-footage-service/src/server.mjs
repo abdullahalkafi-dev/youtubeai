@@ -63,6 +63,7 @@ const STEP_TEXT = {
   judge: 'Checking every clip',
   loop: 'Building the background loop',
   review: 'Almost done',
+  merge: 'Joining the clips into one video',
   page: 'Almost done',
 };
 

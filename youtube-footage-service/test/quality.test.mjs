@@ -55,3 +55,20 @@ test('sensitive: judge tag or a violent title', () => {
   assert.equal(isSensitive({ judge: { problems: [] }, title: 'Man shot dead outside club' }), true);
   assert.equal(isSensitive({ judge: { problems: ['big_logo'] }, title: 'Diddy greets fans' }), false);
 });
+
+// ---- Dec 18: the joined video of a words / news ask ----
+import { mergeList, partFilter } from '../src/v3/merge.mjs';
+test('merge: page order, no sensitive clips, no repeats, caps', () => {
+  const c = (id, seconds, o = {}) => ({ id, file: `clips/${id}.mp4`, seconds, ...o });
+  const result = { sections: [{ clips: [c('a', 30), c('b', 20, { sensitive: true }), c('c', 40)] }, { clips: [c('a', 30), c('d', 50)] }] };
+  const r = mergeList(result, { maxClips: 10, maxSeconds: 1000 });
+  assert.deepEqual(r.clips.map((x) => x.id), ['a', 'c', 'd']);
+  assert.equal(r.seconds, 120);
+  assert.deepEqual(mergeList(result, { maxClips: 2, maxSeconds: 1000 }).clips.map((x) => x.id), ['a', 'c']);
+  assert.deepEqual(mergeList(result, { maxClips: 10, maxSeconds: 80 }).clips.map((x) => x.id), ['a', 'c']);
+  assert.deepEqual(mergeList(null).clips, []);
+});
+test('merge: every part is 1280x720 30 fps, source line only when there is a channel', () => {
+  assert.match(partFilter(null), /^scale=1280:720.*fps=30$/);
+  assert.match(partFilter('/x/p1.txt'), /drawtext=.*textfile=\/x\/p1\.txt/);
+});

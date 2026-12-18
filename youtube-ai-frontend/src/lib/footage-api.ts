@@ -73,7 +73,7 @@ export interface FootageJobView {
   expired?: boolean
   shown?: number
   strong?: number
-  loop?: { file: string; seconds: number; shots: number; videos: number; target: number; short: boolean } | null
+  loop?: { file: string; seconds: number; shots: number; videos: number; target: number; short: boolean; sound?: boolean } | null
   sections?: Array<{ title: string; sub: string; clips: FootageClip[] }>
   source?: { videoId: string; title: string; channel: string } | null
   originals?: FootageOriginal[]
