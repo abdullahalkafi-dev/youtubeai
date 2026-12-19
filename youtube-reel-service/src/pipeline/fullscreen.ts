@@ -53,8 +53,10 @@ function assTime(sec: number): string {
 }
 
 /** Captions (shared code) + the two-line headline (second line yellow) + the bottom text, as one ASS file. `duration` includes any ending-sound tail. */
-export function buildFullscreenAss(input: { words: ReelWord[]; headline: string | null; duration: number }): string {
-  let ass = buildAss({ words: input.words, headline: null, template: FULLSCREEN_TEMPLATE, duration: input.duration });
+export function buildFullscreenAss(input: { words: ReelWord[]; headline: string | null; duration: number; wide?: boolean }): string {
+  // a wide reel has its frame higher up, so its captions sit lower, under the frame
+  const template = input.wide ? { ...FULLSCREEN_TEMPLATE, captions: { ...FULLSCREEN_TEMPLATE.captions, centerY: WIDE.captionY } } : FULLSCREEN_TEMPLATE;
+  let ass = buildAss({ words: input.words, headline: null, template, duration: input.duration });
   const white = assColor('#FFFFFF');
   const none = assColor('#000000');
   const shade = assColor('#000000', 0x80);
@@ -113,7 +115,7 @@ export function fullscreenSegmentChain(i: number, duration: number, layout: Shot
  * phone ticker are cut away, the rest is cropped around the main subject to a tall-ish frame (1080 x about 830) in the middle of the phone's safe area, over a
  * blurred copy of the shot. Without a known subject the crop is the plain centre, a little wider.
  */
-export const WIDE = { top: 400, band: [0.1, 0.82] as const, focusAspect: 1.3, plainAspect: 1.6 } as const;
+export const WIDE = { top: 400, band: [0.1, 0.82] as const, focusAspect: 1.3, plainAspect: 1.6, captionY: 1330 } as const;
 
 const even2 = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 

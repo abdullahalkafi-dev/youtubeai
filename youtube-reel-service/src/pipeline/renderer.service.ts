@@ -130,6 +130,7 @@ export class RendererService {
           look = 'fullscreen';
           renderClips = found.clips;
           layoutShots = found.shots;
+          if (found.wide) lookNote = `wide layout: ${found.why}`;
         } else {
           lookNote = found.reason;
           this.logger.warn(`Reel ${reelId}: classic look (${found.reason})`);
@@ -328,7 +329,7 @@ export class RendererService {
     const fullscreen = input.look === 'fullscreen';
     fs.writeFileSync(
       path.join(dir, 'reel.ass'),
-      fullscreen ? buildFullscreenAss({ words, headline: input.headline, duration: total + (sfx ? sfx.tail : 0) }) : buildAss({ words, headline: input.headline, template, duration: total }),
+      fullscreen ? buildFullscreenAss({ words, headline: input.headline, duration: total + (sfx ? sfx.tail : 0), wide: input.clips.length > 0 && input.clips.every((c) => c.layout?.kind === 'wide') }) : buildAss({ words, headline: input.headline, template, duration: total }),
     );
     fs.copyFileSync(input.canvasPath, path.join(dir, 'canvas.png'));
 

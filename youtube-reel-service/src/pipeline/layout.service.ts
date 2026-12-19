@@ -31,7 +31,8 @@ export interface LayoutAudit {
   picture: object;
 }
 
-export type LayoutResolution = { ok: true; clips: RenderClipInput[]; shots: LayoutAudit[] } | { ok: false; reason: string };
+/** `wide`: every shot of the reel uses the wide layout (some shot was not the studio set-up; `why` names the first one). */
+export type LayoutResolution = { ok: true; clips: RenderClipInput[]; shots: LayoutAudit[]; wide?: boolean; why?: string } | { ok: false; reason: string };
 
 const BATCH = 8;
 const FRAME_WIDTH = 1024;
@@ -54,7 +55,7 @@ export class LayoutService {
     private readonly ai: AiService,
   ) {}
 
-  /** `wide`: shots that are not the studio set-up become wide shots instead of sending the whole reel to the classic look. */
+  /** `wide`: a reel with any shot that is not the studio set-up is made entirely in the wide layout instead of falling back to the classic look. */
   async resolve(input: { clips: LayoutClip[]; dir: string; usage?: UsageSink; wide?: boolean }): Promise<LayoutResolution> {
     try {
       return await this.resolveInner(input);
@@ -95,37 +96,46 @@ export class LayoutService {
     // 2) look at what is new
     if (missing.length) await this.lookAtFrames(missing, input.clips, dims, docs, input.dir, input.usage);
 
-    // 3) decide every shot, then build the clips
-    const clips: RenderClipInput[] = [];
-    const audit: LayoutAudit[] = [];
-    for (const p of plan) {
-      const known = docs.get(p.clip.youtubeId)!;
-      const layouts: ShotLayout[] = [];
-      for (const s of p.shots) {
+    // 3) decide every shot. A reel is either all studio shots (the standard full-screen look) or, when any shot is not the studio set-up, ALL wide
+    //    (no mixing of the two layouts inside one reel, owner's choice 2026-12-19). Without `wide` such a reel falls back to the classic look.
+    const decided = plan.flatMap((p) =>
+      p.shots.map((s) => {
+        const known = docs.get(p.clip.youtubeId)!;
         const a = p.clip.start + s.from;
         const b = p.clip.start + s.to;
         const looks = s.looks.map((rel) => this.cachedLook(known, a, b, r3(p.clip.start + rel))).filter((x): x is LayoutSample => !!x);
         const d = decideShot(looks.length === s.looks.length ? looks : []);
         const boxes = d.ok && d.sample ? boxesFor(d.sample, known) : null;
         if (!d.ok || !d.sample || !boxes || d.sample.kind === 'other') {
-          // Not the studio set-up. Wide layout: show the whole frame so the reel keeps the full-screen look; otherwise the reel falls back to classic.
-          if (input.wide) {
-            const dim = dims.get(p.clip.youtubeId)!;
-            const focus = await this.subjectFocus(p.clip, a, b, input.dir, input.usage);
-            layouts.push(wideShot(s.from, s.to, dim.w, dim.h, focus));
-            continue;
-          }
           const why = !d.ok || !d.sample ? (d.reason ?? 'unreadable') : 'no boxes';
-          return { ok: false, reason: `${p.clip.youtubeId} ${a.toFixed(1)}s-${b.toFixed(1)}s: ${why}` };
+          return { p, s, a, b, studio: null as ShotLayout | null, why: `${p.clip.youtubeId} ${a.toFixed(1)}s-${b.toFixed(1)}s: ${why}` };
         }
-        layouts.push({ from: s.from, to: s.to, kind: d.sample.kind, host: boxes.host, picture: boxes.picture });
+        return { p, s, a, b, studio: { from: s.from, to: s.to, kind: d.sample.kind, host: boxes.host, picture: boxes.picture } as ShotLayout | null, why: '' };
+      }),
+    );
+    const firstBad = decided.find((d) => !d.studio);
+    if (firstBad && !input.wide) return { ok: false, reason: firstBad.why };
+    const useWide = !!firstBad;
+
+    const clips: RenderClipInput[] = [];
+    const audit: LayoutAudit[] = [];
+    for (const p of plan) {
+      const layouts: ShotLayout[] = [];
+      for (const d of decided.filter((x) => x.p === p)) {
+        if (!useWide) {
+          layouts.push(d.studio!);
+          continue;
+        }
+        const dim = dims.get(p.clip.youtubeId)!;
+        const focus = await this.subjectFocus(p.clip, d.a, d.b, input.dir, input.usage);
+        layouts.push(wideShot(d.s.from, d.s.to, dim.w, dim.h, focus));
       }
       for (const l of mergeShots(layouts)) {
         clips.push({ src: p.clip.src, start: r3(p.clip.start + l.from), duration: r3(l.to - l.from), layout: l });
         audit.push({ youtubeId: p.clip.youtubeId, at: r3(p.clip.start + l.from), to: r3(p.clip.start + l.to), kind: l.kind, host: l.host, picture: l.picture });
       }
     }
-    return { ok: true, clips, shots: audit };
+    return { ok: true, clips, shots: audit, wide: useWide, ...(useWide ? { why: firstBad!.why } : {}) };
   }
 
   /**

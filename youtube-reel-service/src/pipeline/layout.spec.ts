@@ -236,6 +236,17 @@ describe('wide layout (shots that are not the studio set-up)', () => {
     expect(g).toContain(`drawbox=x=120:y=${FS.stripY}`);
   });
 
+  it('a wide reel has its captions lower than a studio reel', () => {
+    const words = [{ w: 'hello', s: 0, e: 0.5, eos: true }];
+    const studio = buildFullscreenAss({ words, headline: null, duration: 5 });
+    const wide = buildFullscreenAss({ words, headline: null, duration: 5, wide: true });
+    expect(studio).toContain('1250');
+    expect(wide).toContain(String(WIDE.captionY));
+    expect(wide).not.toBe(studio);
+    expect(WIDE.captionY).toBeGreaterThan(1250);
+    expect(WIDE.captionY).toBeLessThan(1500); // still above the phone's caption bar
+  });
+
   it('a reel can mix studio and wide segments in one concat', () => {
     const layout = { from: 0, to: 6, kind: 'host_left' as const, host: HOST_L, picture: PIC_R };
     const template = { width: 1080, height: 1920, window: { x: 0, y: 480, w: 1080, h: 890 }, focusX: 0.5, focusY: 0.4 } as unknown as ReelTemplate;
