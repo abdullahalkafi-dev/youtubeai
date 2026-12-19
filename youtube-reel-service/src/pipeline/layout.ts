@@ -49,12 +49,14 @@ export interface ShotLayout {
   kind: Exclude<LayoutKind, 'other'> | 'wide';
   host: Box;
   picture: Box;
+  /** Wide shots: the main subject's horizontal centre, 0..1 across the source frame (the crop follows it). Unset = unknown. */
+  focus?: number;
 }
 
 /** A shot that is not the studio set-up, shown as the whole frame (full-screen look, "wide" layout). `w`/`h` are the source video size. */
-export function wideShot(from: number, to: number, w: number, h: number): ShotLayout {
+export function wideShot(from: number, to: number, w: number, h: number, focus?: number | null): ShotLayout {
   const full = { x: 0, y: 0, w, h };
-  return { from, to, kind: 'wide', host: full, picture: full };
+  return { from, to, kind: 'wide', host: full, picture: full, ...(typeof focus === 'number' ? { focus } : {}) };
 }
 
 export const LAYOUT_RULES = {
@@ -209,7 +211,8 @@ export function mergeShots(shots: ShotLayout[]): ShotLayout[] {
   const out: ShotLayout[] = [];
   for (const s of shots) {
     const prev = out[out.length - 1];
-    if (prev && prev.kind === s.kind && iou(prev.host, s.host) >= 0.9 && iou(prev.picture, s.picture) >= 0.9) prev.to = s.to;
+    const sameFocus = prev && (prev.kind !== 'wide' || (prev.focus === undefined && s.focus === undefined) || (prev.focus !== undefined && s.focus !== undefined && Math.abs(prev.focus - s.focus) < 0.1));
+    if (prev && sameFocus && prev.kind === s.kind && iou(prev.host, s.host) >= 0.9 && iou(prev.picture, s.picture) >= 0.9) prev.to = s.to;
     else out.push({ ...s });
   }
   return out;

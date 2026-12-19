@@ -36,3 +36,19 @@ Answer for EVERY image, in order, using index 0 for the first image. Return only
 export function buildLayoutUser(count: number): string {
   return `${count} frame${count === 1 ? '' : 's'} follow, in order (index 0 to ${count - 1}). Classify each one and box the host and the picture.`;
 }
+
+export const SubjectBatchSchema = z.object({
+  frames: z.array(z.object({ index: z.number().int(), cx: z.number(), confidence: z.number() })),
+});
+export type SubjectBatch = z.infer<typeof SubjectBatchSchema>;
+
+export const SUBJECT_SYSTEM = `You help crop a 16:9 still frame from a studio talk show ("Unique Mecca Audio") into a taller frame for a phone. For each frame say where the ONE thing a viewer most needs to see is, as cx: the HORIZONTAL centre of that thing, a fraction of the frame width (0 = left edge, 0.5 = middle, 1 = right edge).
+- If the host (an older man in a bucket hat, sunglasses and headphones) is visible, it is his head.
+- If there is no host, it is the main person, photo or action of the picture.
+- Ignore the channel header at the top, the phone-number ticker at the bottom and small corner logos.
+confidence is how sure you are (0 to 1). If the frame has nothing clear, answer cx 0.5 with low confidence.
+Answer for EVERY image, in order, using index 0 for the first image. Return only the JSON.`;
+
+export function buildSubjectUser(count: number): string {
+  return `${count} frame${count === 1 ? '' : 's'} follow, in order (index 0 to ${count - 1}). Give cx and confidence for each.`;
+}

@@ -8,7 +8,8 @@ import type { ReelTemplate } from './template';
  * the host cropped big at the bottom over a blurred fill, captions over the host, a gold line between the blocks, and the
  * "full video" line plus the phone line at the very bottom. The crop boxes come from the studio layout of each shot (layout.ts).
  *
- * Geometry (1080x1920):  headline 52..390 | picture 390..1070 | gold line | host 1070..1920 | text strip 1818..1902
+ * Geometry (1080x1920):  headline 52..390 | picture 390..1070 | gold line | host 1070..1920 | text strip 1480..1564
+ * (2026-12-19: the text strip moved up from 1818..1902, where a phone's caption bar and thumb cover it; the safe area is about 250..1500)
  */
 export const FS = {
   W: 1080,
@@ -17,9 +18,9 @@ export const FS = {
   picY: 390,
   picH: 680,
   line: 6,
-  tagY: 1846,
-  phoneY: 1880,
-  stripY: 1818,
+  tagY: 1508,
+  phoneY: 1542,
+  stripY: 1480,
   stripH: 84,
   gold: '0xFFD400',
   // Was "FULL VIDEO LINK IN FIRST COMMENT": links in Shorts comments and descriptions are not clickable, and long videos got 28 views
@@ -107,29 +108,43 @@ export function fullscreenSegmentChain(i: number, duration: number, layout: Shot
   ].join(';');
 }
 
-/** The "wide" layout (2026-12-19): for a shot that is not the studio set-up. The whole source frame, as large as fits, with a blurred copy filling the rest. */
-export const WIDE = { y: 800, maxH: 880 } as const;
+/**
+ * The "wide" layout (2026-12-19): for a shot that is not the studio set-up (host alone, a full-screen clip, a card). The studio frame's channel header and
+ * phone ticker are cut away, the rest is cropped around the main subject to a tall-ish frame (1080 x about 830) in the middle of the phone's safe area, over a
+ * blurred copy of the shot. Without a known subject the crop is the plain centre, a little wider.
+ */
+export const WIDE = { top: 400, band: [0.055, 0.82] as const, focusAspect: 1.3, plainAspect: 1.6 } as const;
 
-/** Where the whole frame sits in a wide shot: scaled to fit 1080 x 880, top edge at WIDE.y (a 16:9 frame is centred between the headline and the bottom text; captions sit over its lower part). */
-export function wideFrame(src: { w: number; h: number }): { w: number; h: number; x: number; y: number } {
-  const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
-  const scale = Math.min(FS.W / src.w, WIDE.maxH / src.h);
-  const w = even(src.w * scale);
-  const h = even(src.h * scale);
-  return { w, h, x: Math.round((FS.W - w) / 2), y: WIDE.y };
+const even2 = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+
+/** The crop (source pixels) and the placed frame (output pixels) of a wide shot. `focus` = main subject's horizontal centre, 0..1 across the source. */
+export function wideFrame(src: { w: number; h: number }, focus?: number | null): { crop: { x: number; y: number; w: number; h: number }; w: number; h: number; x: number; y: number } {
+  const aspect = typeof focus === 'number' ? WIDE.focusAspect : WIDE.plainAspect;
+  const bandY = Math.round(src.h * WIDE.band[0]);
+  const bandH = Math.round(src.h * (WIDE.band[1] - WIDE.band[0]));
+  let cw = even2(bandH * aspect);
+  let ch = bandH;
+  if (cw > src.w) {
+    // a narrow source: use its whole width and take the height the aspect needs
+    cw = even2(src.w);
+    ch = Math.min(src.h, even2(cw / aspect));
+  }
+  const cy = Math.max(0, Math.min(src.h - ch, bandY + Math.round((bandH - ch) / 2)));
+  const cx = Math.max(0, Math.min(src.w - cw, Math.round((focus ?? 0.5) * src.w - cw / 2)));
+  return { crop: { x: cx, y: cy, w: cw, h: ch }, w: FS.W, h: even2((FS.W * ch) / cw), x: 0, y: WIDE.top };
 }
 
-/** Video chain for one wide segment → label `[v<i>]` (1080x1920): blurred cover fill, the whole frame on top with gold lines, and the same text strip as the studio look. */
+/** Video chain for one wide segment → label `[v<i>]` (1080x1920): blurred cover fill, the cropped frame on top with gold lines, and the same text strip as the studio look. */
 export function wideSegmentChain(i: number, duration: number, layout: ShotLayout): string {
   const { W, H, line } = FS;
   const src = layout.picture;
   const bg = coverCrop(src, W / H);
-  const f = wideFrame(src);
+  const f = wideFrame(src, layout.focus);
   const p = `v${i}`;
   return [
     `[${i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration=${n(duration)},setpts=PTS-STARTPTS,split=2[${p}a][${p}b]`,
     `[${p}a]crop=${bg.w}:${bg.h}:${bg.x}:${bg.y},scale=${W / 4}:${H / 4},gblur=sigma=9,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.2:saturation=0.9[${p}bg]`,
-    `[${p}b]scale=${f.w}:${f.h}:flags=lanczos,setsar=1[${p}fg]`,
+    `[${p}b]crop=${f.crop.w}:${f.crop.h}:${f.crop.x}:${f.crop.y},scale=${f.w}:${f.h}:flags=lanczos,setsar=1[${p}fg]`,
     `[${p}bg][${p}fg]overlay=${f.x}:${f.y}[${p}t1]`,
     `[${p}t1]drawbox=x=0:y=${f.y - line}:w=${W}:h=${line}:color=${FS.gold}:t=fill,drawbox=x=0:y=${f.y + f.h}:w=${W}:h=${line}:color=${FS.gold}:t=fill,` +
       `drawbox=x=120:y=${FS.stripY}:w=840:h=${FS.stripH}:color=black@0.62:t=fill,setsar=1,format=yuv420p[${p}]`,

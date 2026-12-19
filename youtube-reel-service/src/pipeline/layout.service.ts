@@ -9,7 +9,7 @@ import { run } from '../common/exec';
 import { AppConfig, CONFIG } from '../config/config';
 import { ReelLayout, ReelLayoutDocument } from '../db/schemas/reel-layout.schema';
 import { ReelSource, ReelSourceDocument } from '../db/schemas/reel-source.schema';
-import { buildLayoutUser, LAYOUT_SYSTEM, LayoutBatchSchema } from '../prompts/layout.prompt';
+import { buildLayoutUser, buildSubjectUser, LAYOUT_SYSTEM, LayoutBatchSchema, SUBJECT_SYSTEM, SubjectBatchSchema } from '../prompts/layout.prompt';
 import { boxesFor, checkSample, decideShot, LAYOUT_VERSION, LayoutSample, lookTimes, mergeShots, parseCutTimes, ShotLayout, shotsFromCuts, wideShot } from './layout';
 import type { RenderClipInput } from './filtergraph';
 
@@ -111,7 +111,8 @@ export class LayoutService {
           // Not the studio set-up. Wide layout: show the whole frame so the reel keeps the full-screen look; otherwise the reel falls back to classic.
           if (input.wide) {
             const dim = dims.get(p.clip.youtubeId)!;
-            layouts.push(wideShot(s.from, s.to, dim.w, dim.h));
+            const focus = await this.subjectFocus(p.clip, a, b, input.dir, input.usage);
+            layouts.push(wideShot(s.from, s.to, dim.w, dim.h, focus));
             continue;
           }
           const why = !d.ok || !d.sample ? (d.reason ?? 'unreadable') : 'no boxes';
@@ -125,6 +126,40 @@ export class LayoutService {
       }
     }
     return { ok: true, clips, shots: audit };
+  }
+
+  /**
+   * Where the main subject is in a wide shot (horizontal centre, 0..1), so the crop follows it. One frame from the middle of the shot is asked about and the
+   * answer is kept per source video. Returns undefined when unsure or on any error (the crop is then the plain centre).
+   */
+  private async subjectFocus(clip: LayoutClip, a: number, b: number, dir: string, usage?: UsageSink): Promise<number | undefined> {
+    try {
+      const t = r3((a + b) / 2);
+      const doc = await this.layouts.findOne({ youtubeId: clip.youtubeId }).select('subjects').lean();
+      const known = (doc?.subjects ?? []).find((k) => k.t >= a - 1e-3 && k.t <= b + 1e-3 && Math.abs(k.t - t) <= 2);
+      if (known) return known.conf >= 0.6 ? known.cx : undefined;
+      const frame = await this.grabFrame(clip.src, t, dir);
+      const res = await this.ai.generateJson({
+        task: `subject:${clip.youtubeId}`,
+        tier: 'fast',
+        system: SUBJECT_SYSTEM,
+        user: buildSubjectUser(1),
+        schema: SubjectBatchSchema,
+        schemaName: 'wide_subject',
+        reasoningEffort: 'low',
+        images: [{ data: frame }],
+        imageDetail: 'high',
+        usage,
+      });
+      const f = res.frames.find((x) => x.index === 0);
+      if (!f) return undefined;
+      const cx = Math.max(0.15, Math.min(0.85, f.cx));
+      await this.layouts.updateOne({ youtubeId: clip.youtubeId }, { $push: { subjects: { $each: [{ t, cx, conf: f.confidence }], $slice: -200 } } });
+      return f.confidence >= 0.6 ? cx : undefined;
+    } catch (err) {
+      this.logger.warn(`Subject check failed for ${clip.youtubeId}, centre crop: ${errMsg(err)}`);
+      return undefined;
+    }
   }
 
   /** A stored look inside this shot at about this time (a layout cannot change inside a shot, so any stored look in it counts). */

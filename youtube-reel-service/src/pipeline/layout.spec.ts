@@ -1,5 +1,5 @@
 import { boxesFor, Box, checkSample, coverCrop, decideShot, iou, LayoutSample, lookTimes, mergeShots, parseCutTimes, RawFrameLayout, shotsFromCuts, typicalBoxes, wideShot } from './layout';
-import { buildFullscreenAss, fullscreenSegmentChain, HOST_H, HOST_Y, WIDE, wideFrame } from './fullscreen';
+import { buildFullscreenAss, fullscreenSegmentChain, FS, HOST_H, HOST_Y, WIDE, wideFrame } from './fullscreen';
 import { renderGraph } from './filtergraph';
 import { buildTimeline } from './timeline';
 import type { ReelTemplate } from './template';
@@ -187,22 +187,59 @@ describe('wide layout (shots that are not the studio set-up)', () => {
     expect(mergeShots([a, wideShot(4, 9, 1920, 1080)]).map((m) => [m.from, m.to, m.kind])).toEqual([[0, 9, 'wide']]);
   });
 
-  it('fits a 16:9 frame to the full width and a tall frame to the height limit', () => {
-    expect(wideFrame({ w: 1920, h: 1080 })).toEqual({ w: 1080, h: 608, x: 0, y: WIDE.y });
-    const tall = wideFrame({ w: 1080, h: 1920 });
-    expect(tall.h).toBe(WIDE.maxH);
-    expect(tall.w % 2 === 0 && tall.h % 2 === 0).toBe(true);
-    expect(tall.x).toBe(Math.round((1080 - tall.w) / 2));
+  it('wide shots with different subjects are not joined', () => {
+    expect(mergeShots([wideShot(0, 4, 1920, 1080, 0.3), wideShot(4, 9, 1920, 1080, 0.32)]).length).toBe(1);
+    expect(mergeShots([wideShot(0, 4, 1920, 1080, 0.3), wideShot(4, 9, 1920, 1080, 0.7)]).length).toBe(2);
+    expect(mergeShots([wideShot(0, 4, 1920, 1080, 0.3), wideShot(4, 9, 1920, 1080)]).length).toBe(2);
   });
 
-  it('builds a 1080x1920 segment: blurred fill, the whole frame on top, gold lines, text strip', () => {
-    const g = fullscreenSegmentChain(2, 7, wideShot(0, 7, 1920, 1080));
+  it('crops a 16:9 frame to a tall-ish block around the subject, without the header and the ticker', () => {
+    const f = wideFrame({ w: 1920, h: 1080 }, 0.45);
+    expect(f.w).toBe(1080);
+    expect(f.h).toBeGreaterThan(800);
+    expect(f.y).toBe(WIDE.top);
+    expect(f.crop.y).toBe(59);
+    expect(f.crop.y + f.crop.h).toBeLessThanOrEqual(Math.round(1080 * 0.82) + 1);
+    expect(f.crop.x).toBeGreaterThanOrEqual(0);
+    // a subject near the edge only moves the crop as far as the frame allows, and stays inside it
+    const nearEdge = wideFrame({ w: 1920, h: 1080 }, 0.2);
+    expect(nearEdge.crop.x).toBe(0);
+    expect(0.2 * 1920).toBeLessThan(nearEdge.crop.x + nearEdge.crop.w);
+    expect(f.crop.x + f.crop.w).toBeLessThanOrEqual(1920);
+    expect(Math.abs(f.crop.x + f.crop.w / 2 - 0.45 * 1920)).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps the crop inside the frame when the subject is at an edge, and is wider without a subject', () => {
+    const edge = wideFrame({ w: 1920, h: 1080 }, 0.85);
+    expect(edge.crop.x + edge.crop.w).toBeLessThanOrEqual(1920);
+    const plain = wideFrame({ w: 1920, h: 1080 });
+    const focused = wideFrame({ w: 1920, h: 1080 }, 0.5);
+    expect(plain.crop.w).toBeGreaterThan(focused.crop.w);
+    expect(plain.h).toBeLessThan(focused.h);
+  });
+
+  it('a narrow (tall) source keeps its whole width', () => {
+    const t = wideFrame({ w: 1080, h: 1920 }, 0.5);
+    expect(t.crop.w).toBe(1080);
+    expect(t.crop.y + t.crop.h).toBeLessThanOrEqual(1920);
+  });
+
+  it('builds a 1080x1920 segment: blurred fill, the cropped frame in the safe area, gold lines, text strip high up', () => {
+    const f = wideFrame({ w: 1920, h: 1080 }, 0.3);
+    const g = fullscreenSegmentChain(2, 7, wideShot(0, 7, 1920, 1080, 0.3));
     expect(g).toContain('[2:v]setpts=PTS-STARTPTS,fps=30,trim=duration=7.000');
-    expect(g).toContain('scale=1080:608:flags=lanczos');
-    expect(g).toContain(`overlay=0:${WIDE.y}`);
+    expect(g).toContain(`crop=${f.crop.w}:${f.crop.h}:${f.crop.x}:${f.crop.y},scale=1080:${f.h}:flags=lanczos`);
+    expect(g).toContain(`overlay=0:${WIDE.top}`);
     expect(g).toContain('gblur=sigma=9');
     expect(g).toContain('[v2]');
     expect(g).not.toContain(`overlay=0:${HOST_Y}`);
+    expect(g).toContain(`drawbox=x=120:y=${FS.stripY}`);
+  });
+
+  it('the bottom text sits above the phone caption bar and the thumb', () => {
+    expect(FS.stripY + FS.stripH).toBeLessThanOrEqual(1600);
+    expect(FS.phoneY).toBeLessThan(FS.stripY + FS.stripH);
+    expect(FS.tagY).toBeGreaterThan(FS.stripY);
   });
 
   it('a reel can mix studio and wide segments in one concat', () => {

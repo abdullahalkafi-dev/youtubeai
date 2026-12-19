@@ -14,6 +14,8 @@ export class ReelLayout {
   @Prop() width: number;
   @Prop() height: number;
   @Prop({ type: [Object], default: [] }) samples: LayoutSample[];
+  /** Wide-layout crops: where the main subject was (`cx`, 0..1 across the frame) at source second `t`. */
+  @Prop({ type: [Object], default: [] }) subjects: Array<{ t: number; cx: number; conf: number }>;
 
   createdAt: Date;
   updatedAt: Date;
