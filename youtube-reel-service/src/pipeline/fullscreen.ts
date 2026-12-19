@@ -108,9 +108,9 @@ export function fullscreenSegmentChain(i: number, duration: number, layout: Shot
 }
 
 /** The "wide" layout (2026-12-19): for a shot that is not the studio set-up. The whole source frame, as large as fits, with a blurred copy filling the rest. */
-export const WIDE = { y: 470, maxH: 880 } as const;
+export const WIDE = { y: 800, maxH: 880 } as const;
 
-/** Where the whole frame sits in a wide shot: scaled to fit 1080 x 880, top edge at WIDE.y. */
+/** Where the whole frame sits in a wide shot: scaled to fit 1080 x 880, top edge at WIDE.y (a 16:9 frame is centred between the headline and the bottom text; captions sit over its lower part). */
 export function wideFrame(src: { w: number; h: number }): { w: number; h: number; x: number; y: number } {
   const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
   const scale = Math.min(FS.W / src.w, WIDE.maxH / src.h);
@@ -128,7 +128,7 @@ export function wideSegmentChain(i: number, duration: number, layout: ShotLayout
   const p = `v${i}`;
   return [
     `[${i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration=${n(duration)},setpts=PTS-STARTPTS,split=2[${p}a][${p}b]`,
-    `[${p}a]crop=${bg.w}:${bg.h}:${bg.x}:${bg.y},scale=${W / 4}:${H / 4},gblur=sigma=9,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.3:saturation=0.9[${p}bg]`,
+    `[${p}a]crop=${bg.w}:${bg.h}:${bg.x}:${bg.y},scale=${W / 4}:${H / 4},gblur=sigma=9,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.2:saturation=0.9[${p}bg]`,
     `[${p}b]scale=${f.w}:${f.h}:flags=lanczos,setsar=1[${p}fg]`,
     `[${p}bg][${p}fg]overlay=${f.x}:${f.y}[${p}t1]`,
     `[${p}t1]drawbox=x=0:y=${f.y - line}:w=${W}:h=${line}:color=${FS.gold}:t=fill,drawbox=x=0:y=${f.y + f.h}:w=${W}:h=${line}:color=${FS.gold}:t=fill,` +
