@@ -198,7 +198,7 @@ describe('wide layout (shots that are not the studio set-up)', () => {
     expect(f.w).toBe(1080);
     expect(f.h).toBeGreaterThan(800);
     expect(f.y).toBe(WIDE.top);
-    expect(f.crop.y).toBe(59);
+    expect(f.crop.y).toBe(108);
     expect(f.crop.y + f.crop.h).toBeLessThanOrEqual(Math.round(1080 * 0.82) + 1);
     expect(f.crop.x).toBeGreaterThanOrEqual(0);
     // a subject near the edge only moves the crop as far as the frame allows, and stays inside it
@@ -234,12 +234,6 @@ describe('wide layout (shots that are not the studio set-up)', () => {
     expect(g).toContain('[v2]');
     expect(g).not.toContain(`overlay=0:${HOST_Y}`);
     expect(g).toContain(`drawbox=x=120:y=${FS.stripY}`);
-  });
-
-  it('the bottom text sits above the phone caption bar and the thumb', () => {
-    expect(FS.stripY + FS.stripH).toBeLessThanOrEqual(1600);
-    expect(FS.phoneY).toBeLessThan(FS.stripY + FS.stripH);
-    expect(FS.tagY).toBeGreaterThan(FS.stripY);
   });
 
   it('a reel can mix studio and wide segments in one concat', () => {

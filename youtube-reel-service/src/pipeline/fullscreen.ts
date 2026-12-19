@@ -8,8 +8,8 @@ import type { ReelTemplate } from './template';
  * the host cropped big at the bottom over a blurred fill, captions over the host, a gold line between the blocks, and the
  * "full video" line plus the phone line at the very bottom. The crop boxes come from the studio layout of each shot (layout.ts).
  *
- * Geometry (1080x1920):  headline 52..390 | picture 390..1070 | gold line | host 1070..1920 | text strip 1480..1564
- * (2026-12-19: the text strip moved up from 1818..1902, where a phone's caption bar and thumb cover it; the safe area is about 250..1500)
+ * Geometry (1080x1920):  headline 52..390 | picture 390..1070 | gold line | host 1070..1920 | text strip 1818..1902
+ * (2026-12-19: moving the strip up to 1480 was tried and put it over the host's mouth in the studio shots, so it stays at the bottom)
  */
 export const FS = {
   W: 1080,
@@ -18,9 +18,9 @@ export const FS = {
   picY: 390,
   picH: 680,
   line: 6,
-  tagY: 1508,
-  phoneY: 1542,
-  stripY: 1480,
+  tagY: 1846,
+  phoneY: 1880,
+  stripY: 1818,
   stripH: 84,
   gold: '0xFFD400',
   // Was "FULL VIDEO LINK IN FIRST COMMENT": links in Shorts comments and descriptions are not clickable, and long videos got 28 views
@@ -113,7 +113,7 @@ export function fullscreenSegmentChain(i: number, duration: number, layout: Shot
  * phone ticker are cut away, the rest is cropped around the main subject to a tall-ish frame (1080 x about 830) in the middle of the phone's safe area, over a
  * blurred copy of the shot. Without a known subject the crop is the plain centre, a little wider.
  */
-export const WIDE = { top: 400, band: [0.055, 0.82] as const, focusAspect: 1.3, plainAspect: 1.6 } as const;
+export const WIDE = { top: 400, band: [0.1, 0.82] as const, focusAspect: 1.3, plainAspect: 1.6 } as const;
 
 const even2 = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 
