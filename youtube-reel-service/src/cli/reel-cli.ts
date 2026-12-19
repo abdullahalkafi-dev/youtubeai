@@ -139,6 +139,29 @@ async function main() {
         else console.log('Instagram: no linked account found in the stored logins');
         break;
       }
+      case 'links:check': {
+        // Read-only, about 5 Graph calls: do the newest Facebook reels have the page's "full video" link comment, and does the Instagram bio carry a link (the captions say "link in bio")? Prints no token.
+        const meta = app.get(MetaTokenProvider);
+        const posts = app.get<Model<any>>(getModelToken('ReelPost'));
+        const page = await meta.page(args[0]);
+        const last = await posts.find({ channelId: new Types.ObjectId(args[0]), platform: 'facebook', status: 'published', externalId: { $type: 'string' } }).sort({ publishedAt: -1 }).limit(Number(args[1] ?? 4)).select('externalId publishedAt').lean();
+        for (const p of last as any[]) {
+          const res = await fetch(`https://graph.facebook.com/v26.0/${encodeURIComponent(p.externalId)}/comments?fields=message,from{name}&limit=10&access_token=${encodeURIComponent(page.accessToken)}`);
+          const body: any = await res.json().catch(() => ({}));
+          const rows: any[] = body.data ?? [];
+          const mine = rows.find((c) => /youtu(\.be|be\.com)/i.test(String(c.message ?? '')));
+          console.log(`FB reel ${new Date(p.publishedAt).toISOString().slice(0, 16)}: ${body.error ? 'READ FAILED ' + String(body.error.message).slice(0, 100) : mine ? 'link comment present (by ' + (mine.from?.name ?? '?') + ')' : 'NO link comment among ' + rows.length + ' comments'}`);
+        }
+        const ig = await meta.instagram(args[0]);
+        if (ig) {
+          const res = await fetch(`https://graph.facebook.com/v26.0/${encodeURIComponent(ig.igId)}?fields=biography,website&access_token=${encodeURIComponent(ig.accessToken)}`);
+          const body: any = await res.json().catch(() => ({}));
+          const host = (u: string) => { try { return new URL(/^https?:/i.test(u) ? u : 'https://' + u).host; } catch { return null; } };
+          const links = [body.website, ...String(body.biography ?? '').split(/\s+/).filter((w) => /\.[a-z]{2,}\/?/i.test(w))].filter(Boolean).map(host).filter(Boolean);
+          console.log(`Instagram @${ig.username}: ${body.error ? 'READ FAILED ' + String(body.error.message).slice(0, 100) : links.length ? 'bio/website link(s): ' + [...new Set(links)].join(', ') : 'NO link in bio or website field'}`);
+        }
+        break;
+      }
       case 'fbreply:log': {
         const o = await app.get(FacebookReplyService).overview(args[0], new Date(), Number(args[1] ?? 30));
         console.log(`FACEBOOK REPLIES: mode ${o.mode} | cap ${o.dailyCap}/day${o.paused ? ` | PAUSED: ${o.paused.reason}${o.paused.until ? ` (until ${new Date(o.paused.until).toISOString()})` : ''}` : ''}`);

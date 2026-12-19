@@ -167,6 +167,8 @@ const EnvSchema = z.object({
   // Facebook Page Reels lanes (client decision 2026-11-23). Safe defaults: the lanes run without any of these set.
   // FACEBOOK_AUTO=off is the kill switch for the whole Facebook lane (YouTube is never affected by it).
   FACEBOOK_AUTO: z.enum(['on', 'off']).default('on'),
+  // 2026-12-19 (views audit): commentary reels (news / legal / a famous name discussed from outside) earned 0.74x of normal views; the daily plan keeps at most this many unless a slot would stay empty. 99 = no limit.
+  REEL_COMMENTARY_PER_DAY: int(1),
   FACEBOOK_NEW_PER_DAY: int(3), // mirror + extra new reels
   FACEBOOK_BACKLOG_PER_DAY: int(2), // reels already on YouTube, not yet on Facebook
   FACEBOOK_BACKLOG_DAYS: int(30),

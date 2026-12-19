@@ -1,4 +1,4 @@
-import { AGE_FIT_MIN, ageTier, cosine, DEFAULT_APPEAL_MODEL, fitAppealModel, hotCheck, MIN_FIT_POSTS, openerKind, SAME_STORY, sourcePostCap, topicKind, withAge } from './appeal-model';
+import { AGE_FIT_MIN, ageTier, cosine, DEFAULT_APPEAL_MODEL, fitAppealModel, hotCheck, isCommentary, MIN_FIT_POSTS, openerKind, SAME_STORY, sourcePostCap, topicKind, withAge } from './appeal-model';
 
 /** Built from the real opening lines and titles of the Nov 13 2026 audit (76 posted reels). */
 describe('opening line (Nov 13 audit)', () => {
@@ -143,5 +143,12 @@ describe('the self-check of the new-video system (hotCheck)', () => {
     expect(hotCheck([...low(600), ...high(1800)]).interestWeight).toBe(0.7);
     expect(hotCheck([...low(1500), ...high(1800)]).interestWeight).toBe(0.4);
     expect(hotCheck([...low(600, 4), ...high(1800)]).interestWeight).toBe(0.4); // too few to say
+  });
+});
+
+describe('commentary reels (Dec 19 views audit)', () => {
+  it('flags outside explainers, not first-person stories', () => {
+    expect(isCommentary({ hook: 'I slept on the floor for three weeks', title: 'My first week in county', text: 'I slept on the floor' })).toBe(false);
+    expect(isCommentary({ hook: 'Big Thirty was released on bond', title: 'Why the plea changes the case', text: 'The court filed a plea and bond hearing' })).toBe(true);
   });
 });

@@ -6,6 +6,14 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-19 11:30 New York: at most 1 commentary reel a day; `links:check` tool
+
+- **Why:** views audit (VIEWS-AUDIT.md): commentary reels (outside explainer, legal talk, a named person discussed from outside) got a median 0.74x of normal views; first-person stories 1.36x.
+- **What:** the daily plan keeps at most `REEL_COMMENTARY_PER_DAY` (default 1) commentary reels. If a slot would stay empty, the limit is lifted so nothing is lost. A reel counts as commentary when the opener is not first-person AND (legal topic, or a named person, or an explainer word in the title) - see `isCommentary` in appeal-model.ts. Ranking itself is unchanged (it was already story-first since Nov 13).
+- **New read-only CLI:** `reel-cli links:check <channelId> [n]` - shows if the last n Facebook posts have the YouTube link comment and which links the Instagram bio has. Prints no tokens.
+- **Check:** `ops:report 7`, look at the planned reels per day; about 1 in 5 reels is commentary, so most days nothing changes.
+- **Undo:** set `REEL_COMMENTARY_PER_DAY=99` in .env.prod and recreate reel-worker.
+
 ## 2026-12-19 11:03 New York: no more classic look; reels with a non-studio shot use the new "wide" layout (commits 51cada7, ef0a79d, 0a9ad29, 3c87108, 1a41628)
 
 **Why:** the views audit of Dec 19 (`VIEWS-AUDIT.md`) showed classic-look reels do worse (YouTube median 3-day views 1,379 vs 1,841 full-screen). Before this, ONE short non-studio shot (host alone, a full-screen clip, a card) made the whole reel fall back to classic: 17 of the 18 fallbacks since Nov 7 had that one reason ("not the two-person studio set-up"), 6 of the last 8 reels (Dec 12-19) were classic. The owner decided (views are their responsibility, no client approval needed): only two looks, studio full-screen, or the new layout.

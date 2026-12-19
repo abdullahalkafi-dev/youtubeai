@@ -77,6 +77,20 @@ export function topicKind(text: string | null | undefined): TopicKind {
   return 'other';
 }
 
+/** Explainer language in a title: a lesson, a claim or a hedge instead of something that happened (Dec 19 audit: these titles earned 0.76x of normal views). */
+const EXPLAINER = /\b(trap|risk|reputation|consequences?|pride|justif\w*|reported(?:ly)?|unverified|may|might|could|claims?|alleged(?:ly)?|legacy|lesson|mindset|accountability|perception|identity)\b/i;
+
+/**
+ * A "commentary" reel (news, legal, a famous person discussed from outside): it does not open in the host's own voice AND it is a legal-procedure topic,
+ * a famous name, or an explainer title. Dec 19 2026 audit of 165 reels: 19% of reels, median 0.74x of normal views against 1.08x for the rest.
+ * The daily plan keeps at most REEL_COMMENTARY_PER_DAY of them (owner's choice, 1 a day) unless a slot would otherwise stay empty.
+ */
+export function isCommentary(input: { hook?: string | null; title?: string | null; text?: string | null }): boolean {
+  const opener = openerKind(input.hook);
+  if (opener === 'first-person') return false;
+  return topicKind(input.text) === 'legal' || opener === 'named' || EXPLAINER.test(String(input.title ?? ''));
+}
+
 export const median = (a: number[]) => {
   const s = a.filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
   return s.length ? s[Math.floor(s.length / 2)] : 0;

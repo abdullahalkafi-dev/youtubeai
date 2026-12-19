@@ -15,7 +15,7 @@ import { SharedChannel, SharedChannelDocument, SourceVideo, SourceVideoDocument 
 import { nyDate } from '../pipeline/daily.service';
 import { assignRotation, AutoSettings, autoBaseline, chooseReels, concreteness, DEFAULT_AUTO_SETTINGS, freeSlots, gateReason, jitterRunAt, LEGACY_VIEWS_PAUSE, lockAt, MIN_LEAD_MIN, parseSlot, PlanReel, platformTrouble, SLOW_DAYS, SLOW_POSTS, slowSlots, validSlot, viewsCollapse } from './auto-plan';
 import { assignBandit, banditReady, DayPost, posteriors, rankObservations } from './slot-bandit';
-import { AppealModel, ageTier, cosine, hotCheck, DEFAULT_APPEAL_MODEL, fitAppealModel, openerKind, SAME_STORY, SAME_STORY_DAYS, SOURCE_WINDOW_DAYS, sourcePostCap, topicKind, withAge } from './appeal-model';
+import { AppealModel, ageTier, cosine, hotCheck, DEFAULT_APPEAL_MODEL, fitAppealModel, isCommentary, openerKind, SAME_STORY, SAME_STORY_DAYS, SOURCE_WINDOW_DAYS, sourcePostCap, topicKind, withAge } from './appeal-model';
 import { PublishService } from './publish.service';
 import { PublisherRegistry } from './registry';
 
@@ -49,7 +49,7 @@ export function appealInputs(
   personUses: Map<string, number> = new Map(),
   /** Hot mode: a reel from a newer source video gets the model's age lift. Off: age does not count. */
   hot = true,
-): Pick<PlanReel, 'named' | 'demand' | 'sourceVelocity' | 'sourceAgeDays' | 'concrete' | 'sourceIds' | 'recentSourceUses' | 'lift' | 'recentPersonUses'> {
+): Pick<PlanReel, 'named' | 'demand' | 'sourceVelocity' | 'sourceAgeDays' | 'concrete' | 'sourceIds' | 'recentSourceUses' | 'lift' | 'recentPersonUses' | 'commentary'> {
   const people = (reel.entityNames ?? []).filter((n) => !isBrandName(n)).map((n) => n.toLowerCase());
   const age = source ? (now - source.publishedAt.getTime()) / 86_400_000 : undefined;
   const sourceIds = [...new Set((reel.clips ?? []).map((c) => c.youtubeId).filter((x): x is string => !!x))];
@@ -63,6 +63,7 @@ export function appealInputs(
     recentSourceUses: Math.max(0, ...sourceIds.map((id) => recentUses.get(id) ?? 0)),
     lift: model.opener[openerKind(reel.hookText)] + model.topic[topicKind(reelText(reel))] + (hot ? (model.age ?? DEFAULT_APPEAL_MODEL.age)[ageTier(age)] : 0),
     recentPersonUses: Math.max(0, ...people.map((n) => personUses.get(n) ?? 0)),
+    commentary: isCommentary({ hook: reel.hookText, title: reel.packaging?.title, text: reelText(reel) }),
   };
 }
 
@@ -435,7 +436,7 @@ export class AutoPublishService {
     try {
       const trackOf = new Map(camps.map((c) => [String(c._id), (c.track ?? 'main') as ReelTrack]));
       const plannedIds = new Set((existing?.items ?? []).map((i) => String(i.reelId)));
-      const plannedReels = plannedIds.size ? await this.reels.find({ _id: { $in: [...plannedIds].map((x) => new Types.ObjectId(x)) } }).select('entitySlugs clips.youtubeId').lean() : [];
+      const plannedReels = plannedIds.size ? await this.reels.find({ _id: { $in: [...plannedIds].map((x) => new Types.ObjectId(x)) } }).select('entitySlugs clips.youtubeId packaging.title hookText concept').lean() : [];
       const held: Array<{ reelId: Types.ObjectId; title: string; reason: string }> = [...(existing?.held ?? [])];
       const heldIds = new Set(held.map((h) => String(h.reelId)));
 
@@ -498,7 +499,7 @@ export class AutoPublishService {
         }
       }
       const brandSlug = (slug: string) => /mecca|^unique$/.test(slug);
-      const picks = chooseReels({ need: empty.length, fresh, stock, useStock: !beforeLock, plannedEntities: plannedReels.map((r) => r.entitySlugs ?? []), plannedSources: plannedReels.map((r) => (r.clips ?? []).map((c) => c.youtubeId).filter((x): x is string => !!x)), plannedTracks: (existing?.items ?? []).map((i) => i.track), ignore: brandSlug });
+      const picks = chooseReels({ need: empty.length, fresh, stock, useStock: !beforeLock, plannedEntities: plannedReels.map((r) => r.entitySlugs ?? []), plannedSources: plannedReels.map((r) => (r.clips ?? []).map((c) => c.youtubeId).filter((x): x is string => !!x)), plannedTracks: (existing?.items ?? []).map((i) => i.track), plannedCommentary: plannedReels.filter((r) => isCommentary({ hook: r.hookText, title: r.packaging?.title, text: reelText(r) })).length, maxCommentary: this.cfg.REEL_COMMENTARY_PER_DAY, ignore: brandSlug });
 
       if (!picks.length) {
         if (!existing?.items?.length) {

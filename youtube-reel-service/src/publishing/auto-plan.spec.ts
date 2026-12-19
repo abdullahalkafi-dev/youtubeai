@@ -197,6 +197,20 @@ describe('concrete stories and varied sources (Oct 30 audit)', () => {
     expect(ids).toEqual(['a1', 'b1', 'c1']);
   });
 
+  it('keeps at most one commentary reel a day, but still fills an empty slot with one', () => {
+    const c = (id: string, score: number, src: string): PlanReel => ({ ...reel(id, score, [src]), commentary: true });
+    const fresh = [c('c1', 95, 'A'), c('c2', 94, 'B'), reel('f1', 60, ['C']), reel('f2', 55, ['D'])];
+    const ids = chooseReels({ need: 3, fresh, stock: [], useStock: false, plannedEntities: [], mix: [], maxCommentary: 1 }).map((r) => r.id);
+    expect(ids.filter((i) => i.startsWith('c'))).toHaveLength(1);
+    expect(ids).toHaveLength(3);
+    // a commentary reel already planned today uses up the cap
+    const ids2 = chooseReels({ need: 2, fresh, stock: [], useStock: false, plannedEntities: [], mix: [], maxCommentary: 1, plannedCommentary: 1 }).map((r) => r.id);
+    expect(ids2).toEqual(['f1', 'f2']);
+    // nothing else left: the cap is lifted rather than leaving the slot empty
+    const only = [c('c1', 95, 'A'), c('c2', 94, 'B')];
+    expect(chooseReels({ need: 2, fresh: only, stock: [], useStock: false, plannedEntities: [], mix: [], maxCommentary: 1 })).toHaveLength(2);
+  });
+
   it('allows a second reel from one source only to fill the day, and counts the sources already planned', () => {
     const fresh = [reel('a1', 90, ['A']), reel('a2', 88, ['A'])];
     expect(chooseReels({ need: 2, fresh, stock: [], useStock: false, plannedEntities: [], mix: [] }).map((r) => r.id)).toEqual(['a1', 'a2']);

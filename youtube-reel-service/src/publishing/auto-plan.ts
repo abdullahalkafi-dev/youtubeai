@@ -147,6 +147,8 @@ export const lockAt = (date: string) => nyToUtc(date, LOCK_TIME);
 export const DAILY_MIX: Array<[string, number]> = [['fresh', 3], ['main', 1], ['explore', 1]];
 /** No more than this many reels about the same person in one day (the channel's own name is not a person). */
 export const MAX_PER_PERSON = 2;
+/** Commentary reels (news / legal / a famous name discussed from outside, see isCommentary) per day: 1 (owner's choice, Dec 19 views audit). A slot that would stay empty may still take one. */
+export const COMMENTARY_PER_DAY = 1;
 
 /** Slots that are still free today: in the future (with the lead time), not taken, and far enough from every taken or chosen slot. */
 export function freeSlots(input: { date: string; now: Date; slots: string[]; extraSlots: string[]; taken: string[]; spacingMin: number; leadMin?: number }): string[] {
@@ -249,6 +251,8 @@ export interface PlanReel {
   lift?: number;
   /** Posts about the same person in the last 7 days. */
   recentPersonUses?: number;
+  /** A commentary reel (see isCommentary): at most COMMENTARY_PER_DAY a day unless a slot would stay empty. */
+  commentary?: boolean;
 }
 
 /**
@@ -271,6 +275,9 @@ export function chooseReels(input: {
   plannedSources?: string[][];
   /** Reels from one source video per day: 1 first, 2 only when that is the only way to fill the day. */
   maxPerSource?: number;
+  /** Commentary reels already planned today, and the daily limit (default COMMENTARY_PER_DAY). */
+  plannedCommentary?: number;
+  maxCommentary?: number;
 }): Array<PlanReel & { source: 'fresh' | 'stock' }> {
   const ignore = input.ignore ?? (() => false);
   const people = (r: { entities: string[] }) => [...new Set(r.entities.filter((e) => !ignore(e)))];
@@ -287,9 +294,13 @@ export function chooseReels(input: {
   const sources = (r: PlanReel) => [...new Set(r.sourceIds ?? [])];
   for (const s of (input.plannedSources ?? []).flatMap((x) => [...new Set(x)])) srcCount.set(s, (srcCount.get(s) ?? 0) + 1);
   const srcBase = input.maxPerSource ?? 1;
-  const allowed = (r: PlanReel, cap: number, srcCap = srcBase) => !people(r).some((e) => (count.get(e) ?? 0) >= cap) && !sources(r).some((s) => (srcCount.get(s) ?? 0) >= srcCap);
+  let commCount = input.plannedCommentary ?? 0;
+  const commMax = input.maxCommentary ?? COMMENTARY_PER_DAY;
+  const allowed = (r: PlanReel, cap: number, srcCap = srcBase, commCap = commMax) =>
+    !people(r).some((e) => (count.get(e) ?? 0) >= cap) && !sources(r).some((s) => (srcCount.get(s) ?? 0) >= srcCap) && !(r.commentary && commCount >= commCap);
   const take = (r: PlanReel & { source: 'fresh' | 'stock' }) => {
     picked.push(r);
+    if (r.commentary) commCount++;
     for (const e of people(r)) count.set(e, (count.get(e) ?? 0) + 1);
     for (const s of sources(r)) srcCount.set(s, (srcCount.get(s) ?? 0) + 1);
   };
@@ -305,12 +316,15 @@ export function chooseReels(input: {
     }
   }
   // Fill the rest: one reel per source video and the person cap first, then two per source, then one more per person.
-  for (const [cap, srcCap] of [[base, srcBase], [base, srcBase + 1], [base + 1, srcBase + 1]] as Array<[number, number]>) {
-    for (const r of pool) {
-      if (picked.length >= input.need) break;
-      if (picked.includes(r)) continue;
-      if (!allowed(r, cap, srcCap)) continue;
-      take(r);
+  // Commentary stays within its daily limit in every round; only when slots are still empty after all of them is the limit lifted (an empty slot earns nothing).
+  for (const commCap of [commMax, Infinity]) {
+    for (const [cap, srcCap] of [[base, srcBase], [base, srcBase + 1], [base + 1, srcBase + 1]] as Array<[number, number]>) {
+      for (const r of pool) {
+        if (picked.length >= input.need) break;
+        if (picked.includes(r)) continue;
+        if (!allowed(r, cap, srcCap, commCap)) continue;
+        take(r);
+      }
     }
   }
   return picked;
