@@ -6,6 +6,29 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-19 11:03 New York: no more classic look; reels with a non-studio shot use the new "wide" layout (commits 51cada7, ef0a79d, 0a9ad29, 3c87108, 1a41628)
+
+**Why:** the views audit of Dec 19 (`VIEWS-AUDIT.md`) showed classic-look reels do worse (YouTube median 3-day views 1,379 vs 1,841 full-screen). Before this, ONE short non-studio shot (host alone, a full-screen clip, a card) made the whole reel fall back to classic: 17 of the 18 fallbacks since Nov 7 had that one reason ("not the two-person studio set-up"), 6 of the last 8 reels (Dec 12-19) were classic. The owner decided (views are their responsibility, no client approval needed): only two looks, studio full-screen, or the new layout.
+
+**The rule (one look per reel, no mixing, owner's choice after seeing samples):**
+| reel | look |
+|---|---|
+| every shot is the studio set-up (host one side, picture the other) | standard full-screen, unchanged |
+| any shot is not the studio set-up | the WHOLE reel in the **wide layout**, studio shots included |
+| a render error (last resort) | classic, as before; reported in the ops report |
+
+**Wide layout** (`pipeline/fullscreen.ts` `wideFrame` / `wideSegmentChain`): same headline, gold lines, captions and bottom text; the middle is the source frame with the channel header and phone ticker cropped away (band 0.10-0.82 of the height), cropped to about 1080 x 830 around the main subject (horizontal centre found by one cached vision call per shot, `reel_layouts.subjects`; plain centre crop when unsure), top at y=400, over a blurred copy. Captions at y=1330 (studio reels stay at 1250). Reel keeps `look: 'fullscreen'` (so Facebook/Instagram accept it) and gets `lookNote` starting `wide layout:` plus `layoutShots[].kind = 'wide'`.
+Tried and undone the same day: moving the "FULL STORY / BOOK A CALL" strip up to y=1480 (out of the phone's thumb zone). It covered the host's mouth in studio shots and it is one global caption line, so it stays at 1818-1902. An earlier version mixed studio and wide shots in one reel; the owner found it worse.
+
+**Server changes (.env.prod, copy `.env.prod.bak-20261219`):** `REEL_WIDE_FALLBACK=true` (config default false), `SOCIAL_CLASSIC_SINCE=` (empty: a classic reel never goes to Facebook/Instagram again; this replaces the Dec 17 01:45 choice). The 5 To-do reels still in the classic look were re-made with `look:refresh --apply`; 7 To-do reels already full-screen were left alone. Posted reels are untouched.
+**New CLI:** `reel-cli look:reel <reelId> <outDir>` re-makes ONE reel in the new rules into a folder and posts nothing (used for the samples). `look:test` also uses the wide layout.
+
+**Check:** `reels` with `lookNote` matching `^wide layout` and `look: 'fullscreen'`; any `look: 'classic'` reel made after this time is a render error (`ops:report` shows "fell back to the classic look"). Cost: at most one extra cheap vision call per wide shot (first time a source moment is used).
+**Undo:** remove `REEL_WIDE_FALLBACK=true` (back to classic fallback) and optionally restore `SOCIAL_CLASSIC_SINCE=2026-12-17T00:00:00-05:00`, then `docker compose -f docker-compose.reels.yml up -d reel-api reel-worker`.
+**Recheck about Jan 2 (two weeks):** median 24 h and 3-day views of wide reels vs studio reels (`lookNote` prefix), per platform, against the Dec 19 baseline in `VIEWS-AUDIT.md` (YouTube 24 h median about 1,200-1,450); the share of reels that come out wide; any classic reels.
+
+---
+
 ## 2026-12-17 01:50 New York: Instagram posts new reels only, like Facebook
 
 **Why:** owner's choice: reels are made every day, so Instagram does not need the older ones.

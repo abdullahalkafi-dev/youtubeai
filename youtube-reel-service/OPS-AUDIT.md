@@ -43,6 +43,10 @@ is a healthy day. The `body` of a row holds the details:
 6. Instagram failed posts: `errorCode ig_upload_rejected` = refused on every retry. A few are normal; many in a row means look again.
 7. No phone alerts exist until `ALERT_WEBHOOK_URL` is set in the reel `.env.prod`.
 
+## Which look did a reel get? (added 2026-12-19)
+
+Only two looks are made now (see CHANGELOG 2026-12-19 11:03): **studio full-screen** (every shot is the two-person studio set-up) and **wide** (any shot is not; the whole reel uses the wide layout). Both have `look: 'fullscreen'`. Wide reels have `lookNote` starting `wide layout:` (it names the first non-studio shot) and `layoutShots[].kind = 'wide'`. A `look: 'classic'` reel made after Dec 19 11:03 is a render failure and appears in the ops report as "fell back to the classic look"; classic reels never go to Facebook/Instagram (`SOCIAL_CLASSIC_SINCE` empty). Sample any reel safely with `reel-cli look:reel <reelId> <outDir>`.
+
 ## 2. What heals itself (no action needed)
 
 - **Topic choice uses real footage.** A topic about a person counts only mined moments that name that person
