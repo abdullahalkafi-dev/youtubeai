@@ -45,9 +45,16 @@ export interface LayoutSample {
 export interface ShotLayout {
   from: number;
   to: number;
-  kind: Exclude<LayoutKind, 'other'>;
+  /** `wide` = not the studio set-up (host alone, a full-screen clip, a card): the whole frame is shown, boxes are the full source frame. */
+  kind: Exclude<LayoutKind, 'other'> | 'wide';
   host: Box;
   picture: Box;
+}
+
+/** A shot that is not the studio set-up, shown as the whole frame (full-screen look, "wide" layout). `w`/`h` are the source video size. */
+export function wideShot(from: number, to: number, w: number, h: number): ShotLayout {
+  const full = { x: 0, y: 0, w, h };
+  return { from, to, kind: 'wide', host: full, picture: full };
 }
 
 export const LAYOUT_RULES = {

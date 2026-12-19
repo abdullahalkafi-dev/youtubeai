@@ -1,5 +1,5 @@
-import { boxesFor, Box, checkSample, coverCrop, decideShot, iou, LayoutSample, lookTimes, mergeShots, parseCutTimes, RawFrameLayout, shotsFromCuts, typicalBoxes } from './layout';
-import { buildFullscreenAss, fullscreenSegmentChain, HOST_H, HOST_Y } from './fullscreen';
+import { boxesFor, Box, checkSample, coverCrop, decideShot, iou, LayoutSample, lookTimes, mergeShots, parseCutTimes, RawFrameLayout, shotsFromCuts, typicalBoxes, wideShot } from './layout';
+import { buildFullscreenAss, fullscreenSegmentChain, HOST_H, HOST_Y, WIDE, wideFrame } from './fullscreen';
 import { renderGraph } from './filtergraph';
 import { buildTimeline } from './timeline';
 import type { ReelTemplate } from './template';
@@ -177,5 +177,38 @@ describe('full-screen render', () => {
     expect(ass).toContain('BOOK A CALL  1-917-680-9091');
     expect(ass).toMatch(/Head,,0,0,0,,\{\\an8\\pos\(540,52\)\\fs\d+\}[^\n]*\\N\{\\c&H0000D4FF\}[^\n]*/);
     expect(ass).toContain('Dialogue: 1,');
+  });
+});
+
+describe('wide layout (shots that are not the studio set-up)', () => {
+  it('a wide shot is the whole source frame, and neighbouring wide shots join', () => {
+    const a = wideShot(0, 4, 1920, 1080);
+    expect(a).toEqual({ from: 0, to: 4, kind: 'wide', host: { x: 0, y: 0, w: 1920, h: 1080 }, picture: { x: 0, y: 0, w: 1920, h: 1080 } });
+    expect(mergeShots([a, wideShot(4, 9, 1920, 1080)]).map((m) => [m.from, m.to, m.kind])).toEqual([[0, 9, 'wide']]);
+  });
+
+  it('fits a 16:9 frame to the full width and a tall frame to the height limit', () => {
+    expect(wideFrame({ w: 1920, h: 1080 })).toEqual({ w: 1080, h: 608, x: 0, y: WIDE.y });
+    const tall = wideFrame({ w: 1080, h: 1920 });
+    expect(tall.h).toBe(WIDE.maxH);
+    expect(tall.w % 2 === 0 && tall.h % 2 === 0).toBe(true);
+    expect(tall.x).toBe(Math.round((1080 - tall.w) / 2));
+  });
+
+  it('builds a 1080x1920 segment: blurred fill, the whole frame on top, gold lines, text strip', () => {
+    const g = fullscreenSegmentChain(2, 7, wideShot(0, 7, 1920, 1080));
+    expect(g).toContain('[2:v]setpts=PTS-STARTPTS,fps=30,trim=duration=7.000');
+    expect(g).toContain('scale=1080:608:flags=lanczos');
+    expect(g).toContain(`overlay=0:${WIDE.y}`);
+    expect(g).toContain('gblur=sigma=9');
+    expect(g).toContain('[v2]');
+    expect(g).not.toContain(`overlay=0:${HOST_Y}`);
+  });
+
+  it('a reel can mix studio and wide segments in one concat', () => {
+    const layout = { from: 0, to: 6, kind: 'host_left' as const, host: HOST_L, picture: PIC_R };
+    const template = { width: 1080, height: 1920, window: { x: 0, y: 480, w: 1080, h: 890 }, focusX: 0.5, focusY: 0.4 } as unknown as ReelTemplate;
+    const g = renderGraph({ clips: [{ src: 'a', start: 0, duration: 6, layout }, { src: 'a', start: 6, duration: 4, layout: wideShot(0, 4, 1920, 1080) }], template, canvasInputIndex: 2, assFile: 'r.ass', fontsDir: 'f', measured: null, totalDuration: 10, look: 'fullscreen' });
+    expect(g).toContain('[v0][a0][v1][a1]concat=n=2:v=1:a=1');
   });
 });

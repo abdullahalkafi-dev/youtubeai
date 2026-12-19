@@ -10,7 +10,7 @@ import { AppConfig, CONFIG } from '../config/config';
 import { ReelLayout, ReelLayoutDocument } from '../db/schemas/reel-layout.schema';
 import { ReelSource, ReelSourceDocument } from '../db/schemas/reel-source.schema';
 import { buildLayoutUser, LAYOUT_SYSTEM, LayoutBatchSchema } from '../prompts/layout.prompt';
-import { boxesFor, checkSample, decideShot, LAYOUT_VERSION, LayoutSample, lookTimes, mergeShots, parseCutTimes, ShotLayout, shotsFromCuts } from './layout';
+import { boxesFor, checkSample, decideShot, LAYOUT_VERSION, LayoutSample, lookTimes, mergeShots, parseCutTimes, ShotLayout, shotsFromCuts, wideShot } from './layout';
 import type { RenderClipInput } from './filtergraph';
 
 export interface LayoutClip {
@@ -54,7 +54,8 @@ export class LayoutService {
     private readonly ai: AiService,
   ) {}
 
-  async resolve(input: { clips: LayoutClip[]; dir: string; usage?: UsageSink }): Promise<LayoutResolution> {
+  /** `wide`: shots that are not the studio set-up become wide shots instead of sending the whole reel to the classic look. */
+  async resolve(input: { clips: LayoutClip[]; dir: string; usage?: UsageSink; wide?: boolean }): Promise<LayoutResolution> {
     try {
       return await this.resolveInner(input);
     } catch (err) {
@@ -63,7 +64,7 @@ export class LayoutService {
     }
   }
 
-  private async resolveInner(input: { clips: LayoutClip[]; dir: string; usage?: UsageSink }): Promise<LayoutResolution> {
+  private async resolveInner(input: { clips: LayoutClip[]; dir: string; usage?: UsageSink; wide?: boolean }): Promise<LayoutResolution> {
     const dims = new Map<string, { w: number; h: number }>();
     const docs = new Map<string, LayoutSample[]>();
     for (const id of new Set(input.clips.map((c) => c.youtubeId))) {
@@ -105,9 +106,17 @@ export class LayoutService {
         const b = p.clip.start + s.to;
         const looks = s.looks.map((rel) => this.cachedLook(known, a, b, r3(p.clip.start + rel))).filter((x): x is LayoutSample => !!x);
         const d = decideShot(looks.length === s.looks.length ? looks : []);
-        if (!d.ok || !d.sample) return { ok: false, reason: `${p.clip.youtubeId} ${a.toFixed(1)}s-${b.toFixed(1)}s: ${d.reason ?? 'unreadable'}` };
-        const boxes = boxesFor(d.sample, known);
-        if (!boxes || d.sample.kind === 'other') return { ok: false, reason: `${p.clip.youtubeId} ${a.toFixed(1)}s: no boxes` };
+        const boxes = d.ok && d.sample ? boxesFor(d.sample, known) : null;
+        if (!d.ok || !d.sample || !boxes || d.sample.kind === 'other') {
+          // Not the studio set-up. Wide layout: show the whole frame so the reel keeps the full-screen look; otherwise the reel falls back to classic.
+          if (input.wide) {
+            const dim = dims.get(p.clip.youtubeId)!;
+            layouts.push(wideShot(s.from, s.to, dim.w, dim.h));
+            continue;
+          }
+          const why = !d.ok || !d.sample ? (d.reason ?? 'unreadable') : 'no boxes';
+          return { ok: false, reason: `${p.clip.youtubeId} ${a.toFixed(1)}s-${b.toFixed(1)}s: ${why}` };
+        }
         layouts.push({ from: s.from, to: s.to, kind: d.sample.kind, host: boxes.host, picture: boxes.picture });
       }
       for (const l of mergeShots(layouts)) {

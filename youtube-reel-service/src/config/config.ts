@@ -132,6 +132,9 @@ const EnvSchema = z.object({
   // Reel look: 'fullscreen' (headline, story picture and host cropped from the studio frame, found automatically per shot) or
   // 'classic' (the small video window on the template canvas). A fullscreen reel whose shots cannot all be read falls back to classic.
   REEL_LOOK: z.enum(['classic', 'fullscreen']).default('fullscreen'),
+  // 2026-12-19: shots that are not the studio set-up (host alone, a full-screen clip, a card) are shown as the whole frame ("wide" layout) so the reel keeps
+  // the full-screen look instead of falling back to classic. Off until the owner approves the sample; on = every reel is full-screen (studio + wide shots).
+  REEL_WIDE_FALLBACK: bool(false),
   // Which reels the Facebook and Instagram lanes may post: 'fullscreen' = only reels rendered in the full-screen look (client decision 2026-11-27: the
   // old classic layout must not go there; this also excludes older reels with no recorded look). 'any' turns the filter off. YouTube is not affected.
   SOCIAL_LOOK_ONLY: z.enum(['fullscreen', 'any']).default('fullscreen'),

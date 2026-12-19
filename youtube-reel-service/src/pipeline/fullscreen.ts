@@ -83,6 +83,7 @@ const n = (x: number) => x.toFixed(3);
  * Blurred fills are made from a quarter-size copy (they are blurred anyway), which is several times cheaper than blurring full size.
  */
 export function fullscreenSegmentChain(i: number, duration: number, layout: ShotLayout): string {
+  if (layout.kind === 'wide') return wideSegmentChain(i, duration, layout);
   const { W, H, picY, picH, line } = FS;
   const pic = coverCrop(layout.picture, W / picH);
   const host = layout.host;
@@ -102,6 +103,35 @@ export function fullscreenSegmentChain(i: number, duration: number, layout: Shot
     `[${p}t1][${p}hbg]overlay=0:${HOST_Y}[${p}t2]`,
     `[${p}t2][${p}host]overlay=${hostX}:${HOST_Y}[${p}t3]`,
     `[${p}t3]drawbox=x=0:y=${picY - line}:w=${W}:h=${line}:color=${FS.gold}:t=fill,drawbox=x=0:y=${HOST_Y}:w=${W}:h=${line}:color=${FS.gold}:t=fill,` +
+      `drawbox=x=120:y=${FS.stripY}:w=840:h=${FS.stripH}:color=black@0.62:t=fill,setsar=1,format=yuv420p[${p}]`,
+  ].join(';');
+}
+
+/** The "wide" layout (2026-12-19): for a shot that is not the studio set-up. The whole source frame, as large as fits, with a blurred copy filling the rest. */
+export const WIDE = { y: 470, maxH: 880 } as const;
+
+/** Where the whole frame sits in a wide shot: scaled to fit 1080 x 880, top edge at WIDE.y. */
+export function wideFrame(src: { w: number; h: number }): { w: number; h: number; x: number; y: number } {
+  const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+  const scale = Math.min(FS.W / src.w, WIDE.maxH / src.h);
+  const w = even(src.w * scale);
+  const h = even(src.h * scale);
+  return { w, h, x: Math.round((FS.W - w) / 2), y: WIDE.y };
+}
+
+/** Video chain for one wide segment → label `[v<i>]` (1080x1920): blurred cover fill, the whole frame on top with gold lines, and the same text strip as the studio look. */
+export function wideSegmentChain(i: number, duration: number, layout: ShotLayout): string {
+  const { W, H, line } = FS;
+  const src = layout.picture;
+  const bg = coverCrop(src, W / H);
+  const f = wideFrame(src);
+  const p = `v${i}`;
+  return [
+    `[${i}:v]setpts=PTS-STARTPTS,fps=30,trim=duration=${n(duration)},setpts=PTS-STARTPTS,split=2[${p}a][${p}b]`,
+    `[${p}a]crop=${bg.w}:${bg.h}:${bg.x}:${bg.y},scale=${W / 4}:${H / 4},gblur=sigma=9,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.3:saturation=0.9[${p}bg]`,
+    `[${p}b]scale=${f.w}:${f.h}:flags=lanczos,setsar=1[${p}fg]`,
+    `[${p}bg][${p}fg]overlay=${f.x}:${f.y}[${p}t1]`,
+    `[${p}t1]drawbox=x=0:y=${f.y - line}:w=${W}:h=${line}:color=${FS.gold}:t=fill,drawbox=x=0:y=${f.y + f.h}:w=${W}:h=${line}:color=${FS.gold}:t=fill,` +
       `drawbox=x=120:y=${FS.stripY}:w=840:h=${FS.stripH}:color=black@0.62:t=fill,setsar=1,format=yuv420p[${p}]`,
   ].join(';');
 }

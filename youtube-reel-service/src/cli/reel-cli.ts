@@ -283,13 +283,32 @@ async function main() {
         const words = (t?.words ?? []).filter((w: any) => w.s >= s0 && w.e <= s0 + dur).map((w: any, i: number, all: any[]) => ({ w: w.w, s: +(w.s - s0).toFixed(3), e: +(w.e - s0).toFixed(3), eos: i === all.length - 1 }));
         const src = videoFile ? path.resolve(videoFile) : await app.get(RendererService).sourceUrl(youtubeId);
         const dir = ensureDir(path.resolve(outDir));
-        const found = await app.get(LayoutService).resolve({ clips: [{ youtubeId, src, start: s0, duration: dur }], dir });
+        const found = await app.get(LayoutService).resolve({ clips: [{ youtubeId, src, start: s0, duration: dur }], dir, wide: true });
         console.log(JSON.stringify(found.ok ? { ok: true, shots: found.shots } : found, null, 1));
         if (!found.ok) break;
         const tpl = await app.get(TemplateStoreService).get('default');
         const renderer = app.get(RendererService);
         const res = await renderer.renderToDir({ dir, clips: found.clips, words, headline, template: tpl.template, canvasPath: tpl.canvasPath, expectedDuration: dur, pace: renderer.pace(), look: 'fullscreen', sfx: await renderer.endSfx() });
         console.log(`rendered ${res.file} (${res.duration.toFixed(1)}s, ${res.lufs} LUFS) cover ${res.cover}; warnings: ${JSON.stringify(res.warnings)}`);
+        break;
+      }
+      case 'look:reel': {
+        // Re-makes ONE existing reel in the full-screen look with the wide layout for non-studio shots, into <outDir>. Posts nothing and does not touch the reel.
+        const [reelId, outDir] = args;
+        if (!reelId || !outDir) throw new Error('Usage: look:reel <reelId> <outDir>');
+        const reels = app.get<Model<ReelDocument>>(getModelToken(Reel.name));
+        const reel = await reels.findById(reelId).select('+words').lean();
+        if (!reel) throw new Error(`No reel ${reelId}`);
+        const renderer = app.get(RendererService);
+        const dir = ensureDir(path.resolve(outDir));
+        const clips = [];
+        for (const c of reel.clips) clips.push({ youtubeId: c.youtubeId, src: await renderer.sourceUrl(c.youtubeId), start: c.start, duration: c.end - c.start });
+        const found = await app.get(LayoutService).resolve({ clips, dir, wide: true });
+        console.log(JSON.stringify(found.ok ? { ok: true, shots: found.shots.map((s) => ({ ...s, host: undefined, picture: undefined })) } : found, null, 1));
+        if (!found.ok) break;
+        const tpl = await app.get(TemplateStoreService).get(reel.templateName || 'default');
+        const res = await renderer.renderToDir({ dir, clips: found.clips, words: reel.words, headline: reel.packaging?.headline ?? null, template: tpl.template, canvasPath: tpl.canvasPath, expectedDuration: reel.durationSec, pace: renderer.pace(), look: 'fullscreen', sfx: await renderer.endSfx() });
+        console.log(`rendered ${res.file} (${res.duration.toFixed(1)}s) cover ${res.cover}; warnings: ${JSON.stringify(res.warnings)}`);
         break;
       }
       case 'render:retry-failed': {

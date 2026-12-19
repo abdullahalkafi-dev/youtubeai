@@ -124,6 +124,7 @@ export class RendererService {
           clips: reel.clips.map((c, i) => ({ youtubeId: c.youtubeId, src: clips[i].src, start: c.start, duration: c.end - c.start })),
           dir,
           usage: this.orchestrator.usageSink(reel.campaignId),
+          wide: this.cfg.REEL_WIDE_FALLBACK,
         });
         if (found.ok) {
           look = 'fullscreen';
