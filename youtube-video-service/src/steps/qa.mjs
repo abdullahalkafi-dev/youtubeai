@@ -1,59 +1,53 @@
-// Step 8 check: the finished file is measured (black, frozen, silent stretches, loudness, length) and Sol looks at frames
-// taken at the moments with text on screen. It reports; problems are for the developer, never shown to the client.
-import fs from 'node:fs';
+// Step 10: the finished file is measured and LISTENED to: black, frozen or silent stretches, loudness, length, every word of the
+// script really spoken, clips complete, and picture and sound in time. Problems go to the report for the developer.
 import path from 'node:path';
-import { askJson, sh, pool } from '../lib.mjs';
-import { PLACE } from './place.mjs';
+import { sh, transcribe } from '../lib.mjs';
+import { wordError } from './voice.mjs';
 
-export const QA = { frames: 24, batch: 6, black: 1, freeze: 5, silence: 5 };
+export const QA = { black: 0.5, freeze: 7, silence: 2.2, wer: 0.12, sync: 0.35 };
 
-const SYSTEM = `You are the final quality checker of a documentary-style YouTube video (narrated, with real clips). For each frame
-you get its time and what should be on screen. Report only real problems a viewer would notice: text overlapping other
-text, text unreadable or cut off, a station banner colliding with our text, a black, broken or very blurry picture, a
-picture that clearly contradicts the words. Answer with JSON only: {"issues":[{"k":"f1","problem":"..."}]}`;
-
-const spans = (log, re) => [...log.matchAll(re)].map((m) => ({ at: +(+m[1]).toFixed(1), seconds: +(+m[2]).toFixed(1) }));
-
-export async function qa(job, edit, meta) {
-  const file = path.join(job.dir, meta.file);
-  const nice = (args, timeoutMs = 30 * 60_000) => sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-nostats', ...args], { timeoutMs });
-  job.progress('checking the finished video');
-  const v = await nice(['-i', file, '-vf', `scale=320:-2,blackdetect=d=${QA.black}:pix_th=0.08,freezedetect=n=-55dB:d=${QA.freeze}`, '-an', '-f', 'null', '-']);
-  const a = await nice(['-i', file, '-vn', '-af', `silencedetect=n=-45dB:d=${QA.silence},ebur128`, '-f', 'null', '-']);
-  const black = spans(v.err, /black_start:([\d.]+).*?black_duration:([\d.]+)/g);
-  const frozen = [...v.err.matchAll(/freeze_start: ([\d.]+)/g)].map((m) => ({ at: +(+m[1]).toFixed(1) }));
-  const silent = [...a.err.matchAll(/silence_end: ([\d.]+) \| silence_duration: ([\d.]+)/g)].map((m) => ({ at: +(m[1] - m[2]).toFixed(1), seconds: +(+m[2]).toFixed(1) }));
-  const lufs = Number([...a.err.matchAll(/I:\s+(-?[\d.]+) LUFS/g)].pop()?.[1] ?? NaN);
-
-  // frames at moments with our text, plus clips with sound, spread over the video
-  const marks = edit.text.filter((t) => t.kind !== 'credit' && t.kind !== 'caption' && t.start < meta.seconds).map((t) => ({ at: t.start + Math.min(1.2, (t.end - t.start) / 2), what: `${t.kind}: ${t.text}` }))
-    .concat(edit.sound.filter((s) => s.at < meta.seconds).map((s) => ({ at: s.at + s.seconds / 2, what: 'a real clip speaking, with captions' })))
-    .sort((x, y) => x.at - y.at);
-  const step = Math.max(1, marks.length / QA.frames);
-  const chosen = Array.from({ length: Math.min(QA.frames, marks.length) }, (_, i) => marks[Math.floor(i * step)]);
-  const dir = job.sub('qa');
-  for (const [i, m] of chosen.entries()) {
-    m.k = `f${i + 1}`; m.file = path.join(dir, `${m.k}.jpg`);
-    await nice(['-loglevel', 'error', '-y', '-ss', m.at.toFixed(2), '-i', file, '-frames:v', '1', '-vf', 'scale=960:-2', '-q:v', '4', m.file], 60_000);
+/** Typical distance (seconds) between when words should be heard and when they are heard. */
+export function syncOffset(items, heard) {
+  const n = (w) => w.toLowerCase().replace(/[^a-z0-9]/g, ''); const d = [];
+  for (const it of items.filter((i) => i.t === 'say' && i.words.length >= 4)) {
+    const [a, b, c] = it.words.map((w) => n(w.w));
+    const k = heard.findIndex((h, i) => Math.abs(h.s - it.words[0].s) < 4 && n(h.w) === a && n(heard[i + 1]?.w || '') === b && n(heard[i + 2]?.w || '') === c);
+    if (k >= 0) d.push(heard[k].s - it.words[0].s);
   }
-  const have = chosen.filter((m) => fs.existsSync(m.file));
-  const batches = [];
-  for (let i = 0; i < have.length; i += QA.batch) batches.push(have.slice(i, i + QA.batch));
-  const res = await pool(batches, 2, async (b) => askJson(job.L, { stage: 'qa', system: SYSTEM, user: b.map((m) => `${m.k} at ${m.at.toFixed(1)}s: ${m.what}`).join('\n') + '\nThe images follow in the same order.', images: b.map((m) => ({ path: m.file })), effort: 'low', maxTokens: 6000 }));
-  const picture = res.flatMap((r) => r?.issues || []).map((x) => ({ at: +(have.find((m) => m.k === x.k)?.at || 0).toFixed(1), problem: String(x.problem).slice(0, 160) }));
+  d.sort((x, y) => x - y);
+  return { checked: d.length, median: d.length ? +d[d.length >> 1].toFixed(2) : null, worst: d.length ? +Math.max(...d.map(Math.abs)).toFixed(2) : null };
+}
 
-  const soundSeconds = edit.sound.reduce((n, s) => n + s.seconds, 0);
-  const share = +(soundSeconds / (edit.total || 1)).toFixed(3);
+export async function qa(job, edit0, voice, meta) {
+  const edit = meta.edit || edit0; const file = path.join(job.dir, meta.file);
+  const nice = (args) => sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-nostats', ...args], { timeoutMs: 60 * 60_000 });
+  job.progress('watching and listening to the finished video');
+  const [v, a, probe, heard] = await Promise.all([
+    nice(['-i', file, '-vf', `scale=320:-2,blackdetect=d=${QA.black}:pix_th=0.06,freezedetect=n=-60dB:d=${QA.freeze}`, '-an', '-f', 'null', '-']),
+    nice(['-i', file, '-vn', '-af', `silencedetect=n=-42dB:d=${QA.silence},ebur128=peak=true`, '-f', 'null', '-']),
+    sh('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration,width,height', '-of', 'json', file]),
+    transcribe(job.L, file, { stage: 'qa-listen' }),
+  ]);
   const issues = [];
-  for (const b of black) issues.push(`black picture at ${b.at}s for ${b.seconds}s`);
-  for (const f of frozen) issues.push(`frozen picture at ${f.at}s`);
-  for (const q of silent) issues.push(`silence at ${q.at}s for ${q.seconds}s`);
-  if (Number.isFinite(lufs) && Math.abs(lufs + 14) > 1.5) issues.push(`loudness ${lufs} LUFS (target -14)`);
-  if (share < PLACE.minShare) issues.push(`clips with sound ${Math.round(share * 100)}% (target ${PLACE.share * 100}%)`);
-  if (edit.gaps.length) issues.push(`${edit.gaps.length} moments without footage`);
-  const reused = edit.shots.filter((s) => s.reused).length;
-  if (reused > edit.shots.length * 0.25) issues.push(`${reused} of ${edit.shots.length} shots repeat within a minute: too little footage`);
-  for (const p of picture) issues.push(`at ${p.at}s: ${p.problem}`);
+  for (const m of v.err.matchAll(/black_start:([\d.]+).*?black_duration:([\d.]+)/g)) issues.push(`black picture at ${(+m[1]).toFixed(1)} s for ${(+m[2]).toFixed(1)} s`);
+  for (const m of v.err.matchAll(/freeze_start: ([\d.]+)/g)) { const s = edit.shots.find((x) => x.start <= +m[1] + 0.1 && x.end > +m[1] + 0.1); if (!s?.sound) issues.push(`frozen picture at ${(+m[1]).toFixed(1)} s`); }
+  for (const m of a.err.matchAll(/silence_end: ([\d.]+) \| silence_duration: ([\d.]+)/g)) if (+m[1] < meta.seconds - 1) issues.push(`silence before ${(+m[1]).toFixed(1)} s for ${(+m[2]).toFixed(1)} s`);
+  const lufs = Number([...a.err.matchAll(/I:\s+(-?[\d.]+) LUFS/g)].pop()?.[1] ?? NaN);
+  if (Math.abs(lufs + 14) > 1.5) issues.push(`loudness ${lufs} LUFS (target -14)`);
+  const st = JSON.parse(probe.out || '{}').streams || []; const dv = +st.find((s) => s.codec_type === 'video')?.duration, da = +st.find((s) => s.codec_type === 'audio')?.duration;
+  if (Math.abs(dv - da) > 0.3 || Math.abs(dv - edit.total) > 0.3) issues.push(`length: picture ${dv} s, sound ${da} s, planned ${edit.total} s`);
+  const items = voice.timeline.items; const says = items.filter((i) => i.t === 'say');
+  const inClip = (w) => edit.sound.some((s) => w.s >= s.at - 0.1 && w.s <= s.at + s.seconds);
+  const wer = wordError(says.map((s) => s.text).join(' '), heard.words.filter((w) => !inClip(w)).map((w) => w.w).join(' '));
+  if (wer > QA.wer) issues.push(`${Math.round(wer * 100)}% of the narration's words were not heard`);
+  const sync = syncOffset(items, heard.words);
+  if (sync.median != null && Math.abs(sync.median) > QA.sync) issues.push(`sound is ${sync.median} s off`);
+  for (const s of edit.sound) if (!heard.words.some((w) => w.s >= s.at && w.s <= s.at + s.seconds)) issues.push(`no speech heard in the clip at ${s.at.toFixed(0)} s`);
+  for (const f of meta.fixes.filter((x) => !x.fixed)) issues.push(`at ${f.at.toFixed(1)} s: ${f.problem} (left as it is)`);
+  if (voice.stand_in) issues.push('made with the test voice, not for the client');
+  const uses = {}; for (const s of edit.shots) uses[`${s.file}#${s.in}`] = (uses[`${s.file}#${s.in}`] || 0) + 1;
+  const share = +(edit.sound.reduce((n, s) => n + s.seconds, 0) / edit.total).toFixed(3);
   for (const i of issues) job.log('qa:', i);
-  return { pass: !issues.length, issues, lufs, soundShare: share, framesChecked: have.length, funnel: { issues: issues.length, soundShare: share } };
+  job.log(`qa: ${lufs} LUFS, ${Math.round(share * 100)}% clips with sound, narration words missing ${Math.round(wer * 100)}%, sync ${JSON.stringify(sync)}, ${issues.length} notes`);
+  return { pass: !issues.length, issues, lufs, soundShare: share, wer, sync, funnel: { issues: issues.length, soundShare: share } };
 }

@@ -12,7 +12,7 @@ export const CFG = {
   model: process.env.VIDEO_MODEL || 'gpt-6.1-sol',
   openaiKey: process.env.OPENAI_API_KEY || '',
   openaiBase: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
-  capUsd: num(process.env.CAP_USD, 7),
+  capUsd: num(process.env.CAP_USD, 6),
   // USD per 1M tokens (input, output). Sol list price; cached input is billed lower, so this overestimates.
   price: { 'gpt-6.1-sol': [2, 10], 'gpt-6-luna': [0.4, 1.6] },
   voice: process.env.VOICE_PROVIDER || 'piper',
@@ -112,3 +112,43 @@ export async function askJson(L, { stage, system, user, images = [], maxTokens =
 }
 
 export const rel = (dir, f) => path.relative(dir, f).split(path.sep).join('/');
+
+/** Speech to text with word times (Whisper). words: [{w, s, e}] in file seconds; text keeps the punctuation. */
+export async function transcribe(L, file, { stage = 'whisper', prompt = '' } = {}) {
+  L.check();
+  const mp3 = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 7)}.mp3`;
+  try {
+    const r = await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '64k', mp3], { timeoutMs: 10 * 60_000 });
+    if (r.code !== 0) throw new Error('no audio: ' + r.err.slice(-150));
+    let last;
+    for (let i = 1; i <= 3; i++) {
+      try {
+        const fd = new FormData();
+        fd.append('model', 'whisper-1'); fd.append('response_format', 'verbose_json'); fd.append('language', 'en');
+        fd.append('timestamp_granularities[]', 'word'); fd.append('timestamp_granularities[]', 'segment');
+        if (prompt) fd.append('prompt', prompt.slice(0, 800));
+        fd.append('file', new Blob([fs.readFileSync(mp3)]), 'a.mp3');
+        const res = await fetch(`${CFG.openaiBase}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${CFG.openaiKey}` }, body: fd, signal: AbortSignal.timeout(300_000) });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${String(j?.error?.message || '').slice(0, 200)}`);
+        L.write({ stage, model: 'whisper-1', audioSeconds: Math.round(j.duration || 0), usd: +(((j.duration || 0) / 60) * 0.006).toFixed(5) });
+        return { text: j.text || '', words: (j.words || []).map((x) => ({ w: x.word, s: x.start, e: x.end })), seconds: j.duration || 0 };
+      } catch (e) { last = e; await sleep(2500 * i); }
+    }
+    throw last;
+  } finally { fs.rmSync(mp3, { force: true }); }
+}
+
+const ONES = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10 };
+const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+/** Every number in a text, as digits; numbers written in words count too ("twenty twenty-six" gives 20, 26 and 2026). */
+export function numbersIn(s) {
+  const out = (String(s).match(/\d[\d,]*/g) || []).map((x) => x.replace(/,/g, ''));
+  const ws = String(s).toLowerCase().split(/[^a-z]+/).filter(Boolean); const vals = [];
+  for (let i = 0; i < ws.length; i++) {
+    if (TENS[ws[i]] !== undefined) { const o = ONES[ws[i + 1]]; if (o > 0 && o < 10) { vals.push([i, TENS[ws[i]] + o, i + 1]); i++; } else vals.push([i, TENS[ws[i]], i]); }
+    else if (ONES[ws[i]] !== undefined) vals.push([i, ONES[ws[i]], i]);
+  }
+  for (const [k, v] of vals.entries()) { out.push(String(v[1])); const nx = vals[k + 1]; if (nx && nx[0] === v[2] + 1 && v[1] >= 10 && nx[1] >= 10) out.push(`${v[1]}${nx[1]}`); }
+  return out;
+}

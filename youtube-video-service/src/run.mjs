@@ -1,30 +1,23 @@
-// Run one video job from the command line (inside the container):
+// Run one video job from the command line (inside the container) or from the queue (server.mjs):
 //   node src/run.mjs <jobId> --file /vs/work/script.md        start from a script file
 //   node src/run.mjs <jobId> --script-id <mongoId>            start from a Script-library entry (read-only)
 //   node src/run.mjs <jobId> [--until plan] [--redo voice]    resume; --redo deletes that step and later ones
 //     --footage "n1=fj-a,fj-b;n2=fj-c"   use finished Find Clips jobs for those needs (no new search for them)
-//     --section 1                         render only that section (rough cut)
 //     --no-retry                          skip the second search round
-// Env: OPENAI_API_KEY (Sol), MONGO_URI (only for --script-id), CAP_USD (default 7), VOICE_PROVIDER (piper | elevenlabs),
-//      PLAN_REUSE=1 (re-check the last saved plan answer without a paid call),
-//      CAPTIONS=all (also caption the narrator), MUSIC_FILE (default /vs/work/music/bed.mp3, used when present).
+// Order (docs/auto-video/08): script, plan, footage, look, choose (clips with sound), voice, place, edit, render, qa, deliver.
+// Env: OPENAI_API_KEY (Sol, Whisper), ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID, MONGO_URI, CAP_USD (default 6, voice included),
+//      VOICE_PROVIDER (elevenlabs | piper), MUSIC_FILE (default /vs/work/music/bed.mp3, used when present).
 import fs from 'node:fs';
 import { Job, STEPS } from './job.mjs';
-import { CapError, sha1 } from './lib.mjs';
+import { CapError } from './lib.mjs';
 import { parseScript } from './steps/script.mjs';
 import { makePlan } from './steps/plan.mjs';
-import { makeVoice } from './steps/voice.mjs';
-import { buildEdit } from './steps/edit.mjs';
 import { getFootage } from './steps/footage.mjs';
-import { cleanClips } from './steps/clean.mjs';
-import { placeClips } from './steps/place.mjs';
-import { qa } from './steps/qa.mjs';
-import { render } from './steps/render.mjs';
 
 const args = process.argv.slice(2);
 const id = args[0];
 const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
-if (!id || id.startsWith('--')) { console.error('usage: node src/run.mjs <jobId> [--file f | --script-id id] [--until step] [--redo step] [--footage map] [--section n]'); process.exit(2); }
+if (!id || id.startsWith('--')) { console.error('usage: node src/run.mjs <jobId> [--file f | --script-id id] [--until step] [--redo step] [--footage map]'); process.exit(2); }
 
 async function fromLibrary(scriptId) {
   const { MongoClient, ObjectId } = await import('mongodb');
@@ -43,15 +36,17 @@ if (opt('--script-id') && !fs.existsSync(`/vs/runs/${id}/script.txt`)) { const s
 const job = new Job(id, { script, title, scriptId: opt('--script-id') });
 if (opt('--redo')) job.redo(opt('--redo'));
 const until = opt('--until');
-const stopAfter = (name) => until && STEPS.indexOf(name) >= STEPS.indexOf(until);
-
-/** "n1=fj-a,fj-b;n2=fj-c" -> { n1: ["fj-a","fj-b"], n2: ["fj-c"] }: use finished Find Clips jobs, no new search. */
-function footageGiven(spec) {
-  return Object.fromEntries(String(spec || '').split(';').filter(Boolean).map((part) => { const [need, list] = part.split('='); return [need.trim(), list.split(',').map((v) => v.trim()).filter(Boolean)]; }));
-}
+class Stop extends Error {}
+const step = async (name, fn) => {
+  const out = await job.step(name, fn);
+  if (until === name) throw new Stop();
+  return out;
+};
+const given = Object.fromEntries(String(opt('--footage') || '').split(';').filter(Boolean).map((part) => { const [need, list] = part.split('='); return [need.trim(), list.split(',').map((v) => v.trim()).filter(Boolean)]; }));
+if (until && !STEPS.includes(until)) { console.error('unknown step', until); process.exit(2); }
 
 try {
-  const parsed = await job.step('script', async () => {
+  const parsed = await step('script', async () => {
     const p = parseScript(job.script, { title: job.request.title || '' });
     for (const w of p.warnings) job.warn(w);
     if (p.kind !== 'narration') throw new Error('this is a bullet sheet for live freestyle, not a narration script');
@@ -59,48 +54,42 @@ try {
     job.log(`"${p.title}": ${p.stats.sections} sections, ${p.stats.units} voice units, ${p.stats.chars} characters, ~${Math.round(p.stats.estSeconds / 60)} min`);
     return { ...p, funnel: p.stats };
   });
-  let plan, voice, edit;
-  if (!stopAfter('script')) plan = await job.step('plan', () => makePlan(job, parsed));
-  if (!stopAfter('plan')) voice = await job.step('voice', () => makeVoice(job, parsed));
-  // footage: the plan's searches (or finished jobs given with --footage), then the extra searches placement asks for
-  const given = footageGiven(opt('--footage'));
-  let footage, clean;
-  if (!stopAfter('voice')) footage = await job.step('footage', () => getFootage(job, plan.needs, plan.story, given));
-  if (!stopAfter('footage')) clean = await job.step('clean', () => cleanClips(job, footage.pools));
-  if (!stopAfter('clean')) {
-    edit = await job.step('edit', async () => {
-      let { pools } = footage; let { verdicts } = clean;
-      let place = await placeClips(job, parsed, plan, voice, pools, verdicts);
-      if (place.missing.length && !opt('--no-retry')) {
-        const extra = place.missing.map((m, i) => ({ id: `x-${sha1(m.ask).slice(0, 8)}`, type: m.type, ask: m.ask }));
-        const more = await getFootage(job, extra, plan.story);
-        const checked = await cleanClips(job, more.pools);
-        pools = { ...pools, ...more.pools }; verdicts = { ...verdicts, ...checked.verdicts };
-        place = await placeClips(job, parsed, plan, voice, pools, verdicts);
+  const plan = await step('plan', () => makePlan(job, parsed));
+  const footage = await step('footage', () => getFootage(job, plan.needs, plan.story, { given }));
+  const { lookAt } = await import('./steps/look.mjs');
+  const look = await step('look', () => lookAt(job, footage.pools));
+  const { chooseSound } = await import('./steps/choose.mjs');
+  const choose = await step('choose', async () => {
+    let pools = footage.pools, looks = look.looks;
+    let ch = await chooseSound(job, parsed, plan, pools, looks);
+    if (ch.missing.length && !opt('--no-retry')) {
+      const more = await getFootage(job, ch.missing, plan.story, { reuse: false });
+      if (Object.values(more.pools).some((p) => p.length)) {
+        looks = { ...looks, ...(await lookAt(job, more.pools)).looks }; pools = { ...pools, ...more.pools };
+        ch = await chooseSound(job, parsed, plan, pools, looks, { last: true });
       }
-      const e = buildEdit(parsed, plan, voice, pools, { place, verdicts, captions: process.env.CAPTIONS || 'clips' });
-      if (e.gaps.length) job.warn(`${e.gaps.length} moments without footage`);
-      return { ...e, place, funnel: { shots: e.shots.length, reused: e.shots.filter((x) => x.reused).length, soundClips: e.sound.length, soundShare: place.share, seconds: Math.round(e.total) } };
-    });
-  }
-  if (edit && !stopAfter('edit')) {
-    const n = opt('--section');
-    let meta, name = 'final';
-    if (n) {
-      const at = edit.sections.findIndex((x) => x.n === Number(n));
-      if (at < 0) throw new Error('no section ' + n);
-      name = `rough-s${n}`;
-      meta = await render(job, edit, voice, { from: edit.sections[at].at, to: edit.sections[at + 1]?.at ?? edit.total, name });
-    } else {
-      meta = await job.step('render', () => render(job, edit, voice, { name }));
-      if (!stopAfter('render')) await job.step('qa', () => qa(job, edit, meta));
     }
-  }
+    return { ...ch, pools, looks };
+  });
+  const { makeVoice } = await import('./steps/voice.mjs');
+  const voice = await step('voice', () => makeVoice(job, parsed, choose.sound));
+  const { placeClips } = await import('./steps/place.mjs');
+  const place = await step('place', () => placeClips(job, parsed, plan, voice, choose));
+  const { buildEdit } = await import('./steps/edit.mjs');
+  const edit = await step('edit', async () => buildEdit(parsed, voice, choose, place));
+  const { render } = await import('./steps/render.mjs');
+  const meta = await step('render', () => render(job, edit, voice, place));
+  const { qa } = await import('./steps/qa.mjs');
+  const check = await step('qa', () => qa(job, edit, voice, meta));
+  const { deliver } = await import('./steps/deliver.mjs');
+  await step('deliver', () => deliver(job, parsed, meta.edit || edit, voice, meta, check));
   job.finish();
   job.log('finished | cost', JSON.stringify(job.L.summary()));
 } catch (e) {
+  if (e instanceof Stop) { job.finish(); job.log(`stopped after ${until}`); process.exit(0); }
   job.status.stopped = e instanceof CapError ? 'cap' : 'error';
   job.log('STOPPED:', e.message);
+  if (!(e instanceof CapError)) console.error(e.stack);
   job.finish({ error: e.message });
   process.exitCode = 1;
 }

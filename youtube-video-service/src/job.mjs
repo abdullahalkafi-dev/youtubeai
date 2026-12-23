@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CFG, Ledger, mkdir, readJson, writeJson } from './lib.mjs';
 
-export const STEPS = ['script', 'plan', 'voice', 'footage', 'clean', 'edit', 'review', 'render', 'qa', 'deliver'];
+export const STEPS = ['script', 'plan', 'footage', 'look', 'choose', 'voice', 'place', 'edit', 'render', 'qa', 'deliver'];
 
 export class Job {
   constructor(id, { script = null, title = null, scriptId = null, cap = CFG.capUsd } = {}) {

@@ -1,108 +1,147 @@
-// Step 8: render. Every shot becomes a clean 1080p30 piece (fill the frame, slow push-in), the pieces are joined,
-// the narration is laid from the unit wavs at their exact times, text goes on top (ASS), audio is levelled.
-// ffmpeg runs at the lowest CPU priority. A range (from, to) renders only part of the video (rough cuts).
+// Step 9: render, with a proof before the long final encode. Every shot becomes a 1080p30 piece with an exact number of frames,
+// so picture and sound never drift. Proof: frames with the real text on them are checked by Sol; colliding text is moved or
+// removed and a bad picture is swapped for its spare, then only the changed pieces are made again.
 import fs from 'node:fs';
 import path from 'node:path';
-import { sh, writeJson, rel, pool, sha1 } from '../lib.mjs';
+import { sh, writeJson, rel, pool, sha1, askJson } from '../lib.mjs';
 import { buildAss } from '../render/ass.mjs';
 import { layWav } from '../render/wav.mjs';
+import { credits } from './edit.mjs';
 
-const FPS = 30;
+export const FPS = 30;
 const MUSIC = process.env.MUSIC_FILE || '/vs/work/music/bed.mp3';
 const ff = (args, timeoutMs = 20 * 60_000) => sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', ...args], { timeoutMs });
 
-/** Narration (cleaned, compressed) + each clip's own sound levelled to the same loudness + quiet music under the voice. */
-export function audioArgs(narration, sounds, from, seconds, music, out) {
+/** Narration (cleaned, compressed), each clip's own sound at the same loudness, and quiet music that fades out while a clip speaks. */
+export function audioArgs(narration, sounds, seconds, music, out) {
   const args = ['-i', narration];
-  for (const s of sounds) args.push('-t', s.seconds.toFixed(3), '-i', s.file);
+  for (const s of sounds) args.push('-ss', s.in.toFixed(3), '-t', s.seconds.toFixed(3), '-i', s.file);
   if (music) args.push('-stream_loop', '-1', '-i', music);
-  const f = ['[0:a]highpass=f=70,acompressor=threshold=-20dB:ratio=3:attack=5:release=80,loudnorm=I=-15:TP=-2:LRA=11,aresample=48000,aformat=channel_layouts=stereo[n]'];
+  const f = ['[0:a]highpass=f=70,acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120,loudnorm=I=-15:TP=-2:LRA=11,aresample=48000,aformat=channel_layouts=stereo[n]'];
   const mix = ['[n]'];
   sounds.forEach((s, i) => {
-    const ms = Math.max(0, Math.round((s.at - from) * 1000));
-    f.push(`[${i + 1}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-15:TP=-2:LRA=11,aresample=48000,afade=t=in:d=0.08,afade=t=out:st=${Math.max(0, s.seconds - 0.25).toFixed(3)}:d=0.25,adelay=${ms}|${ms}[s${i}]`);
+    const ms = Math.max(0, Math.round(s.at * 1000));
+    f.push(`[${i + 1}:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=80,loudnorm=I=-15:TP=-2:LRA=9,aresample=48000,afade=t=in:d=0.06,afade=t=out:st=${Math.max(0, s.seconds - 0.12).toFixed(3)}:d=0.12,adelay=${ms}|${ms}[s${i}]`);
     mix.push(`[s${i}]`);
   });
   if (music) {
-    // silent while a clip speaks
-    const quiet = sounds.map((s) => `between(t,${(s.at - from).toFixed(2)},${(s.at - from + s.seconds).toFixed(2)})`).join('+');
-    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,volume=-26dB${quiet ? `,volume=0:enable='${quiet}'` : ''}[m]`);
+    const dip = sounds.map((s) => `clip(min((t-${(s.at - 0.7).toFixed(2)})/0.7\\,(${(s.at + s.seconds + 0.9).toFixed(2)}-t)/0.9)\\,0\\,1)`).join('+');
+    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-37:TP=-14:LRA=7,aresample=48000,volume='1-min(1\\,${dip || 0})':eval=frame,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, seconds - 2.5).toFixed(2)}:d=2.5[m]`);
     mix.push('[m]');
   }
   f.push(`${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,alimiter=limit=0.95[a]`);
-  return [...args, '-filter_complex', f.join(';'), '-map', '[a]', '-t', (seconds + 0.2).toFixed(3), '-ar', '48000', '-c:a', 'pcm_s16le', out];
+  return [...args, '-filter_complex', f.join(';'), '-map', '[a]', '-t', seconds.toFixed(3), '-ar', '48000', '-c:a', 'pcm_s16le', out];
 }
 
-/** Filter for one shot: fill 1920x1080 (crop, no bars), then a slow push-in of 6% over the shot. */
-export function shotFilter(dur, { crop = null, still = false } = {}) {
-  const z = still ? '1' : `(1+0.06*t/${dur.toFixed(3)})`;
-  return [
-    // cut a station banner or ticker off before filling the frame
-    ...(crop ? [`crop=iw:trunc(ih*${(1 - crop.top - crop.bottom).toFixed(3)}/2)*2:0:trunc(ih*${crop.top}/2)*2`] : []),
-    'scale=1920:1080:force_original_aspect_ratio=increase',
-    'crop=1920:1080',
-    'setsar=1',
-    `scale=w='trunc(1920*${z}/2)*2':h='trunc(1080*${z}/2)*2':eval=frame`,
-    'crop=1920:1080',
-    `fps=${FPS}`,
-    'format=yuv420p',
-  ].join(',');
+/** Filter for one shot. size = the source's {w,h}. A narrow picture sits on a blurred copy of itself instead of being cut apart. */
+export function shotFilter(dur, { crop = null, size = { w: 1280, h: 720 }, still = false, sound = false } = {}) {
+  const c = { top: 0, bottom: 0, left: 0, right: 0, ...(crop || {}) };
+  const w = size.w * (1 - c.left - c.right), h = size.h * (1 - c.top - c.bottom);
+  const cut = c.top || c.bottom || c.left || c.right ? `crop=trunc(iw*${(1 - c.left - c.right).toFixed(3)}/2)*2:trunc(ih*${(1 - c.top - c.bottom).toFixed(3)}/2)*2:trunc(iw*${c.left}/2)*2:trunc(ih*${c.top}/2)*2,` : '';
+  // one quiet look over footage from many sources; clips that speak keep their own colours
+  const grade = sound ? '' : ',eq=contrast=1.05:saturation=0.9:brightness=-0.015,vignette=angle=PI/5.5';
+  const end = `${grade},setsar=1,fps=${FPS},tpad=stop_mode=clone:stop_duration=2,format=yuv420p`;
+  if (w / h < 1.5) return `${cut}split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.18,scale=1920:1080[bg];[b]scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${end}`;
+  const fill = `${cut}scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080`;
+  // a photo gets a slow push-in (made at double size, so it does not shake); real footage already moves
+  if (still) return `${fill},fps=${FPS},scale=3840:2160,zoompan=z='1+0.07*on/${Math.max(1, Math.round(dur * FPS))}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=${FPS}${end}`;
+  return fill + end;
 }
 
-export async function render(job, edit, voice, { from = 0, to = null, name = 'final' } = {}) {
-  const end = to ?? edit.total;
-  const dir = job.sub('render');
-  const pieces = job.sub(path.join('render', `pieces-${name}`));
-  const shots = edit.shots.filter((s) => s.end > from + 0.01 && s.start < end - 0.01).map((s) => ({ ...s, start: Math.max(s.start, from), end: Math.min(s.end, end) }));
-  if (!shots.length) throw new Error('no shots in range');
-  const t0 = Date.now();
+const sizes = new Map();
+async function sizeOf(file) {
+  if (!sizes.has(file)) { const r = await sh('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file]); const [w, h] = r.out.trim().split(',').map(Number); sizes.set(file, w && h ? { w, h } : { w: 1280, h: 720 }); }
+  return sizes.get(file);
+}
 
-  // 1. pieces (2 at a time; each ffmpeg is single-threaded-ish at veryfast)
-  job.progress(`rendering ${shots.length} shots`);
+/** frame-exact plan: every shot's first frame and number of frames; they add up to the whole video. */
+export function framePlan(shots, total) {
+  const edge = shots.map((s) => Math.round(s.start * FPS)); edge[0] = 0; edge.push(Math.round(total * FPS));
+  return shots.map((s, i) => ({ ...s, frames: Math.max(1, edge[i + 1] - edge[i]) }));
+}
+
+async function makePieces(job, shots, dir) {
+  let done = 0;
   const res = await pool(shots, 2, async (s, i) => {
-    const dur = s.end - s.start;
-    const out = path.join(pieces, `p-${sha1(JSON.stringify([s.clip.file, s.in, +dur.toFixed(3), s.crop || null, !!s.sound]))}.mp4`);
-    if (fs.existsSync(out)) return out;
-    const r = await ff(['-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.clip.file, '-vf', shotFilter(dur, { crop: s.crop, still: s.sound }), '-an', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-threads', '2', out + '.tmp.mp4']);
-    if (r.code !== 0) throw new Error(`piece ${i} failed: ${r.err.slice(-300)}`);
-    fs.renameSync(out + '.tmp.mp4', out);
+    const out = path.join(dir, `p-${sha1(JSON.stringify([s.file, s.in, s.frames, s.crop || null, !!s.sound, 'v2']))}.mp4`);
+    if (!fs.existsSync(out)) {
+      const dur = s.frames / FPS;
+      const fz = s.sound ? null : await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-nostats', '-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.file, '-an', '-vf', `scale=240:-2,freezedetect=n=0.002:d=${Math.max(0.8, dur * 0.7).toFixed(2)}`, '-f', 'null', '-'], { timeoutMs: 120_000 });
+      const still = !!fz && /freeze_start/.test(fz.err);
+      const r = await ff(['-ss', String(s.in), '-t', (dur + 0.1).toFixed(3), '-i', s.file, '-filter_complex', shotFilter(dur, { crop: s.crop, size: await sizeOf(s.file), still, sound: s.sound }), '-an', '-frames:v', String(s.frames), '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-g', '30', '-video_track_timescale', '15360', '-threads', '2', out + '.tmp.mp4']);
+      if (r.code !== 0) throw new Error(`piece ${i} failed: ${r.err.slice(-300)}`);
+      fs.renameSync(out + '.tmp.mp4', out);
+    }
+    job.progress(`shots ${++done}/${shots.length}`);
     return out;
   });
-  const bad = res.find((r) => r?.error);
-  if (bad) throw new Error(bad.error);
+  const bad = res.find((r) => r?.error); if (bad) throw new Error(bad.error);
+  return res;
+}
 
-  // 2. join pieces (same codec settings: stream copy)
-  const list = path.join(dir, `${name}-pieces.txt`);
-  fs.writeFileSync(list, res.map((f) => `file '${f}'`).join('\n') + '\n');
-  const video = path.join(dir, `${name}-video.mp4`);
-  let r = await ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', video]);
-  if (r.code !== 0) throw new Error('concat failed: ' + r.err.slice(-300));
+const PROOF = `You check frames of a finished YouTube video before it is published. Each frame has our own text on it (listed). Report only what a viewer
+would notice: our text on top of other text or a face, text cut off or unreadable, a station banner behind our text, a very blurry, broken or black picture.
+A small channel logo, a small "Source:" line and the video's normal content are fine. For each problem choose the fix:
+"drop_text" (remove our tag, fact, name or big text), "caption_top" (move the captions of this clip to the top because the bottom is full), "swap_picture" (the picture itself is
+bad), "none" (tiny). JSON only: {"issues":[{"k":"f1","problem":"...","fix":"drop_text|caption_top|swap_picture|none"}]}`;
 
-  // 3. narration at exact unit times, then the clips with their own sound (and a music bed when there is one)
-  const placements = edit.voiceAt.filter((v) => v.end > from && v.at < end).map((v) => ({ file: path.join(job.dir, voice.files[v.id]), at: Math.max(0, v.at - from) }));
-  const narration = path.join(dir, `${name}-voice.wav`);
-  layWav(narration, placements, end - from + 0.5);
-  const audio = path.join(dir, `${name}-audio.wav`);
-  r = await ff(audioArgs(narration, edit.sound.filter((x) => x.at >= from - 0.01 && x.at < end), from, end - from, fs.existsSync(MUSIC) ? MUSIC : null, audio));
-  if (r.code !== 0) throw new Error('audio mix failed: ' + r.err.slice(-300));
+export async function render(job, edit0, voice, place) {
+  const edit = JSON.parse(JSON.stringify(edit0));
+  const dir = job.sub('render'); const pieces = job.sub('render/pieces'); const t0 = Date.now();
+  const video = path.join(dir, 'video.mp4'), ass = path.join(dir, 'text.ass');
+  const join = async () => {
+    const plan = framePlan(edit.shots, edit.total); const files = await makePieces(job, plan, pieces);
+    const list = path.join(dir, 'pieces.txt'); fs.writeFileSync(list, files.map((f) => `file '${f}'`).join('\n') + '\n');
+    const r = await ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', video]);
+    if (r.code !== 0) throw new Error('joining failed: ' + r.err.slice(-300));
+    fs.writeFileSync(ass, buildAss([...edit.text, ...credits(edit.shots)]));
+  };
+  job.log(`rendering ${edit.shots.length} shots, ${(edit.total / 60).toFixed(1)} min`);
+  await join();
+  job.log(`pieces ready after ${Math.round((Date.now() - t0) / 1000)} s`);
 
-  // 4. text layer, shifted to the range
-  const ass = path.join(dir, `${name}.ass`);
-  const text = edit.text.filter((x) => x.end > from && x.start < end).map((x) => ({ ...x, start: Math.max(0, x.start - from), end: Math.min(end, x.end) - from }));
-  fs.writeFileSync(ass, buildAss(text));
+  // proof: one frame for every text and every clip with sound
+  const fixes = []; let marks = [
+    ...edit.text.filter((x) => ['tag', 'fact', 'big', 'chapter', 'jewel', 'name'].includes(x.kind)).map((x) => ({ at: x.start + Math.min(1.3, (x.end - x.start) * 0.6), what: `${x.kind}: ${x.text}${(x.lines || []).length ? ' / ' + x.lines.join(' / ') : ''}`, ref: x })),
+    ...edit.sound.flatMap((s) => [0.3, 0.75].map((p) => ({ at: s.at + s.seconds * p, what: 'a real clip speaking, with captions', clip: s.n }))),
+  ];
+  for (let round = 1; round <= 2 && marks.length; round++) {
+    const pdir = job.sub(`proof${round}`); job.progress(`checking ${marks.length} frames`);
+    const shot = await pool(marks, 3, async (m, i) => { const f = path.join(pdir, `f${i + 1}.jpg`); await ff(['-ss', m.at.toFixed(3), '-copyts', '-i', video, '-vf', `ass='${ass}',scale=960:-2`, '-frames:v', '1', '-q:v', '4', f], 120_000); return fs.existsSync(f) ? { ...m, k: `f${i + 1}`, f } : null; });
+    const have = shot.filter((x) => x?.f); const batches = []; for (let i = 0; i < have.length; i += 8) batches.push(have.slice(i, i + 8));
+    const ans = (await pool(batches, 3, (b) => askJson(job.L, { stage: 'proof', effort: 'low', maxTokens: 6000, system: PROOF, user: b.map((m) => `${m.k} at ${m.at.toFixed(1)} s: ${m.what}`).join('\n') + '\nThe images follow in the same order.', images: b.map((m) => ({ path: m.f })) }))).flatMap((a) => a?.issues || []);
+    const again = [];
+    for (const x of ans) {
+      const m = have.find((h) => h.k === x.k); if (!m) continue;
+      job.log(`proof ${round}: at ${m.at.toFixed(1)} s ${x.problem} -> ${x.fix}`);
+      const onShot = edit.shots.find((s) => s.start <= m.at && s.end > m.at);
+      if (x.fix === 'drop_text' && m.ref && ['tag', 'fact', 'big', 'name'].includes(m.ref.kind)) edit.text = edit.text.filter((t) => !(t.kind === m.ref.kind && t.start === m.ref.start));
+      else if (x.fix === 'caption_top' && m.clip) { edit.text = edit.text.map((t) => (t.clip === m.clip && t.kind === 'caption' ? { ...t, top: true } : t)); again.push(m); }
+      else if (x.fix === 'swap_picture' && onShot?.slot) {
+        const slot = place.slots.find((s) => s.id === onShot.slot); const sp = slot?.spare?.shift(); if (!sp) { fixes.push({ at: m.at, problem: x.problem, fixed: false }); continue; }
+        Object.assign(onShot, { file: sp.file, in: +(sp.a + Math.min(0.2, sp.len - (slot.end - slot.start))).toFixed(3), crop: sp.crop, channel: sp.channel, videoId: sp.videoId, title: sp.title }); again.push(m);
+      } else { fixes.push({ at: m.at, problem: x.problem, fixed: false }); continue; }
+      fixes.push({ at: m.at, problem: x.problem, fix: x.fix, fixed: true });
+    }
+    if (!fixes.some((f) => f.fixed)) break;
+    await join(); marks = again;
+  }
 
-  // 5. final: text on top, voice levelled to -14 LUFS / -1 dBTP, YouTube-friendly encode
-  job.progress('final encode');
-  const outDir = job.sub('out');
-  const final = path.join(outDir, `${name}.mp4`);
-  r = await ff(['-i', video, '-i', audio, '-filter_complex', `[0:v]ass='${ass.replace(/'/g, "\\'")}'[v];[1:a]loudnorm=I=-14:TP=-1:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', (end - from).toFixed(3), final + '.tmp.mp4'], 60 * 60_000);
+  // sound
+  const narration = path.join(dir, 'voice.wav'), audio = path.join(dir, 'audio.wav');
+  layWav(narration, voice.timeline.items.filter((i) => i.t === 'say').map((v) => ({ file: path.join(job.dir, voice.files[v.id]), at: v.start })), edit.total);
+  let r = await ff(audioArgs(narration, edit.sound, edit.total, fs.existsSync(MUSIC) ? MUSIC : null, audio));
+  if (r.code !== 0) throw new Error('audio mix failed: ' + r.err.slice(-400));
+
+  // final: text on top, -14 LUFS, YouTube-friendly encode; long videos get the time they need
+  job.progress('final encode'); const t1 = Date.now();
+  const final = path.join(job.sub('out'), 'final.mp4');
+  r = await ff(['-i', video, '-i', audio, '-filter_complex', `[0:v]ass='${ass}'[v];[1:a]loudnorm=I=-14:TP=-1:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', edit.total.toFixed(3), final + '.tmp.mp4'], Math.max(60 * 60_000, edit.total * 8000));
   if (r.code !== 0) throw new Error('final encode failed: ' + r.err.slice(-400));
   fs.renameSync(final + '.tmp.mp4', final);
-  // the pieces and working tracks are large (about 1 GB per video) and can be rebuilt: the server disk is small
+  // the pieces and working tracks are large and can be rebuilt: the server disk is small
   if (!process.env.KEEP_RENDER) for (const x of [pieces, video, audio, narration]) fs.rmSync(x, { recursive: true, force: true });
-  const seconds = Math.round((Date.now() - t0) / 1000);
-  const meta = { file: rel(job.dir, final), from, to: end, seconds: +(end - from).toFixed(2), shots: shots.length, renderSeconds: seconds, sizeMB: +(fs.statSync(final).size / 1e6).toFixed(1) };
-  writeJson(path.join(dir, `${name}.json`), meta);
-  job.log(`render ${name}: ${meta.seconds}s of video, ${shots.length} shots, took ${seconds}s, ${meta.sizeMB} MB`);
-  return meta;
+  const meta = { file: rel(job.dir, final), seconds: edit.total, shots: edit.shots.length, renderSeconds: Math.round((Date.now() - t0) / 1000), encodeSeconds: Math.round((Date.now() - t1) / 1000), sizeMB: +(fs.statSync(final).size / 1e6).toFixed(1), music: fs.existsSync(MUSIC), fixes, edit };
+  job.log(`render: ${meta.seconds.toFixed(0)} s of video, ${meta.sizeMB} MB, took ${meta.renderSeconds} s (final encode ${meta.encodeSeconds} s), ${fixes.filter((f) => f.fixed).length} things repaired`);
+  return { ...meta, funnel: { seconds: meta.seconds, repaired: fixes.filter((f) => f.fixed).length } };
 }

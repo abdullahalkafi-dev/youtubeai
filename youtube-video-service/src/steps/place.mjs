@@ -1,54 +1,172 @@
-// Step 6a: place. Sol sees every sentence and every checked clip, and decides which clip shows on which sentence,
-// where the voice stops and a clip plays with its own sound, and what appears on screen. It also names what is still
-// missing (one more search round follows). Code then checks every choice.
-import { askJson } from '../lib.mjs';
+// Step 7: place. The narration is cut into picture slots of 2.5-6 seconds at the natural breaks of the speech, using the real
+// time of every word. Sol gives every slot a shot, reading what each shot really shows. Then Sol LOOKS at the exact frame
+// chosen for every slot together with the words spoken over it; a picture that does not fit is replaced and checked again.
+import path from 'node:path';
+import { askJson, numbersIn, pool, CapError } from '../lib.mjs';
+import { frameAt } from './look.mjs';
+import { libraryClips } from '../library.mjs';
 
-export const PLACE = { share: 0.25, minShare: 0.2, maxShare: 0.35, soundMin: 6, soundMax: 30, retryNeeds: 2 };
+export const PLACE = { min: 2.5, target: 4, max: 6, reuseGap: 100, maxUses: 2, rounds: 3, pass: 6, batch: 10, perVideo: 12 };
 
-const SYSTEM = `You are the senior editor of a faceless documentary channel. The host's voice narrates; real clips play.
-You get every narration sentence (units) and every clip we found (clips). Decide:
-
-1. "units": for each unit, the clips (1-3 ids) that play MUTED under it, best first. The picture must match the
-   sentence: the right person, event or place. Never show a different person as the person talked about. If nothing
-   matches, give an empty list (mood footage is used).
-2. "sound": moments where the voice STOPS and a clip plays WITH ITS OWN SOUND, right after a unit: the person's own
-   words, testimony, a reporter or judge saying the fact the narration just set up. The clip must have speech that
-   makes sense on its own and follows from that unit. Sharp and short (8-20 s) beats long; skip rambling talk. Never use a clip that only repeats what the narration said.
-   Aim for about {TARGET} seconds in total (about a quarter of the video), spread through the video, the first one
-   early. Fewer is right when the clips are weak: never pad. Each clip at most once.
-3. "overlays": what appears on screen, only where it helps. kinds: "tag" (1-3 word keyword, top-left), "fact" (side
-   card: title and 2-3 short lines of hard facts), "name" (bottom-left: who is on screen, the first time only).
-   Every fact, name and number must be in the script or in that clip's own data. At most one "fact" per section.
-4. "missing": up to 2 searches that would fill the worst gaps, only if important: {"type":"news|words|broll|visuals",
-   "ask":"...","why":"..."}. Empty when coverage is good.
-
-Answer with JSON only:
-{"units":[{"id":"u1","clips":["k3"]}],"sound":[{"after":"u4","clip":"k9","why":""}],
-"overlays":[{"unit":"u1","kind":"tag|fact|name","title":"...","lines":["..."]}],"missing":[]}`;
-
-export function catalog(pools, verdicts = {}) {
-  const clips = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()].filter((c) => verdicts[c.key]?.usable !== false);
-  return clips.map((c, i) => ({ k: `k${i + 1}`, clip: c }));
-}
-
-export const canSound = (c) => ['words', 'news'].includes(c.needType) && !!(c.text || c.quote) && c.seconds >= PLACE.soundMin && c.seconds <= PLACE.soundMax;
-
-export function placeInput(parsed, plan, voice, cat) {
-  const dur = new Map(voice.timeline.items.filter((i) => i.t === 'say').map((i) => [i.id, i.end - i.start]));
-  const planned = new Map(plan.units.map((u) => [u.id, u]));
-  const out = [`TITLE: ${parsed.title}`, `Narration: ${Math.round(voice.timeline.total)} s`, '', 'UNITS'];
-  for (const s of parsed.sections) {
-    out.push(`## SECTION ${s.n}: ${s.title}`);
-    for (const it of s.items.filter((i) => i.t === 'say')) {
-      const u = planned.get(it.id) || {};
-      out.push(`${it.id} (${(dur.get(it.id) || 0).toFixed(1)}s): ${it.text}${u.see ? `  [wanted picture: ${u.see}]` : ''}${u.evidence ? `  [the script points to a clip: ${u.evidence.what}]` : ''}`);
+/** Cut every stretch of narration into slots at sentence, comma and unit ends. */
+export function makeSlots(timeline) {
+  const items = timeline.items.filter((i) => i.t === 'say' || i.t === 'clip');
+  const runs = []; let run = null;
+  for (const [i, it] of items.entries()) {
+    if (it.t === 'clip') { run = null; continue; }
+    if (!run) { run = { from: i === 0 ? 0 : items[i - 1].end, says: [] }; runs.push(run); }
+    run.says.push(it);
+    const nx = items[i + 1]; run.to = nx ? (nx.t === 'clip' ? nx.start : null) : timeline.total;
+  }
+  const slots = [];
+  for (const r of runs) {
+    const last = r.says[r.says.length - 1]; const to = r.to ?? last.end;
+    // possible cut points: strong at unit and sentence ends, weaker at commas, weakest between any two words
+    const cuts = []; const words = r.says.flatMap((u) => u.words.map((w, k) => ({ ...w, unit: u.id, section: u.section, jewel: u.jewel, lastInUnit: k === u.words.length - 1 })));
+    for (let i = 0; i < words.length - 1; i++) { const w = words[i]; cuts.push({ i, at: (w.e + words[i + 1].s) / 2, cost: w.lastInUnit ? 0 : /[.?!]["”’)]?$/.test(w.w) ? 0.3 : /[,;:]$/.test(w.w) ? 1 : 3 }); }
+    // best path over the cut points (cost of the cut + distance from the target length)
+    const pts = [{ at: r.from, i: -1, cost: 0 }, ...cuts, { at: to, i: words.length - 1, cost: 0 }];
+    const best = pts.map(() => ({ c: Infinity, p: -1 })); best[0].c = 0;
+    for (let b = 1; b < pts.length; b++) for (let a = b - 1; a >= 0; a--) {
+      const len = pts[b].at - pts[a].at; if (len > 14) break;
+      const off = len < PLACE.min ? (PLACE.min - len) * 6 : len > PLACE.max ? (len - PLACE.max) * 6 : Math.abs(len - PLACE.target) * 0.5;
+      const c = best[a].c + off + pts[b].cost; if (c < best[b].c) best[b] = { c, p: a };
+    }
+    const path1 = []; for (let b = pts.length - 1; b > 0; b = best[b].p) path1.unshift([best[b].p, b]);
+    for (const [a, b] of path1) {
+      const ws = words.slice(pts[a].i + 1, pts[b].i + 1);
+      slots.push({ start: +pts[a].at.toFixed(3), end: +pts[b].at.toFixed(3), text: ws.map((w) => w.w).join(' '), unit: ws[0]?.unit || null, section: ws[0]?.section || null, jewel: ws.length > 0 && ws.every((w) => w.jewel) });
     }
   }
-  out.push('', 'CLIPS');
-  for (const { k, clip: c } of cat) {
-    out.push(`${k} | ${c.needType} | ${Math.round(c.seconds)}s${canSound(c) ? ' | can play with sound' : ''} | ${c.strong ? 'strong' : 'maybe'} | ${c.channel} | ${c.title || ''} | ${c.speaker || ''} | ${c.what || ''}${c.text ? ` | says: ${String(c.text).slice(0, 320)}` : ''}`);
+  return slots.map((s, i) => ({ id: `t${i + 1}`, ...s }));
+}
+
+/** Every shot that may be shown muted: from the searches and from our library, each with its own description. */
+export function shotCatalog(pools, looks, sound, library = []) {
+  const usedSound = new Set(sound.map((s) => s.videoId + '@' + Math.round(s.in / 10)));
+  const out = [];
+  const clips = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()];
+  const seen = new Set();
+  for (const c of [...clips, ...library]) {
+    const look = c.look || looks[c.key]; if (!look) continue;
+    for (const s of look.shots || []) {
+      if (!s.usable || s.text === 'large') continue;
+      if (s.studio && s.people !== 'identifiable') continue;
+      const id = `${c.videoId}@${Math.round((c.start || 0) + s.a)}@${c.job === 'library' ? c.key : ''}`; if (seen.has(id)) continue; seen.add(id);
+      if (c.job !== 'library' && usedSound.has(c.videoId + '@' + Math.round(((c.start || 0) + s.a) / 10))) continue;
+      out.push({ key: `${c.key}#${s.a}`, file: c.file, a: s.a, b: s.b, len: +(s.b - s.a).toFixed(2), videoId: c.videoId, channel: c.channel, title: c.title, type: c.needType, library: c.job === 'library', identity: c.identity || '', shows: s.shows, setting: s.setting, quality: s.quality, people: s.people, talking: s.talking, studio: s.studio, crop: s.crop, montage: !!s.montage });
+    }
   }
-  return out.join('\n');
+  return out.map((s, i) => ({ k: `k${i + 1}`, ...s }));
+}
+
+const SYSTEM = `You are the picture editor of a faceless documentary channel (like the YouTube channel RapTime). The host's cloned voice narrates about real
+legal cases, prison life and consequences. Every "slot" is a few seconds of narration with the exact words spoken. Give every slot the shot that
+makes the viewer SEE what the words say.
+
+How to choose:
+- Words about a named person: show that person (the shot's description or title must name them). Never show a different named or recognisable person
+  as if they were the one talked about, and never put a real person's face under words about crime, guilt or victims that are not about them.
+- Words about an event, court, order, phone, car, prison routine, family, money, Christmas ...: show exactly that thing. "You hear the keys" = keys or a corridor.
+- Words that are a thought or a question: continue the scene of the words around it (the cell, the car at night, the courtroom), so shots tell one
+  small scene and do not jump around at random.
+- The first 5 slots are the hook: the strongest, most specific pictures.
+- Vary: do not use shots of one source video more than twice in a row; a shot at most twice in the whole video and far apart. Prefer quality 7+.
+- A shot must be at least as long as its slot.
+- People talking to a camera are acceptable only when they are the person the words are about.
+For each slot give 3 different shots, best first.
+Also:
+- "overlays": few, only where text helps. kinds: "tag" (1-3 word keyword, a place, date or name when it first matters), "fact" (title and 2-3 short
+  lines of hard facts, at most one per section, never on a jewel slot), "big" (one short number or phrase in the centre, like "38 YEARS", at the moment it is spoken; at most 4 in
+  the video). Every fact and number must be in the script. About {OVERLAYS} overlays in total.
+- "chapters": a short title for viewers for every section (2-5 words, no numbering, no internal wording like "opening" or "twist").
+Answer with JSON only: {"slots":[{"t":"t1","shots":["k3","k9","k12"]}],"overlays":[{"t":"t4","kind":"tag|fact|big","title":"...","lines":["..."]}],"chapters":[{"n":1,"title":"..."}]}`;
+
+const CHECK = `You check the picture edit of a documentary. For each slot you get the words the viewer hears and the exact frame on screen, plus what the source
+says it is. Score 0-10 how well the picture fits the words: 9-10 shows exactly this; 7-8 clearly belongs; 6 = acceptable mood picture for a thought; 4-5 = random or
+confusing; 0-3 = wrong: another person shown as the one talked about, contradicts the words, an unrelated place, blurry, a picture mostly of text or a logo, or it insults the
+victims. Be strict: a viewer should never ask "why am I seeing this?".
+"want": when the score is below 6, say in at most 8 words what the picture should be.
+Answer with JSON only: {"slots":[{"t":"t1","score":0,"why":"","want":""}]}`;
+
+const line = (s) => `${s.k} | ${s.len.toFixed(1)}s | ${s.library ? 'library' : s.type} | q${s.quality} | ${s.setting} | ${s.shows}${s.library ? '' : ` | title: ${s.title.slice(0, 80)}`}${s.talking ? ' | talking to camera or mic' : ''}`;
+
+/** Which part of the shot is used: the first time from its start, the second time from its end. null when it cannot be used here. */
+export function fit(shot, slot, uses) {
+  const len = slot.end - slot.start; const u = uses.get(shot.key) || [];
+  if (shot.len + 0.02 < len || u.length >= PLACE.maxUses) return null;
+  if (u.some((x) => Math.abs(x.at - slot.start) < PLACE.reuseGap)) return null;
+  const free = shot.len - len; const inPt = u.length ? free : Math.min(free, 0.2);
+  if (u.length && Math.abs(inPt - u[0].in) < 0.8 && free < 0.8 && slot.start - u[0].at < PLACE.reuseGap * 1.5) return null;
+  return +(shot.a + Math.max(0, inPt)).toFixed(3);
+}
+
+export async function placeClips(job, parsed, plan, voice, choose) {
+  const slots = makeSlots(voice.timeline);
+  const cat = shotCatalog(choose.pools, choose.looks, choose.sound, libraryClips());
+  if (cat.length < 20) throw new Error(`only ${cat.length} usable shots`);
+  const byK = new Map(cat.map((s) => [s.k, s]));
+  const plannedSee = new Map(plan.units.map((u) => [u.id, u.see]));
+  const secTitle = new Map(parsed.sections.map((s) => [s.n, s.title]));
+  const rows = (list) => { let sec = null, unit = null; return list.flatMap((s) => { const o = []; if (s.section !== sec) { sec = s.section; o.push(`## section ${sec}: ${secTitle.get(sec) || ''}`); } if (s.unit !== unit) { unit = s.unit; if (plannedSee.get(unit)) o.push(`(planned picture: ${plannedSee.get(unit)})`); } o.push(`${s.id} (${(s.end - s.start).toFixed(1)}s)${s.jewel ? ' [JEWEL: dark text card over the picture, any calm mood shot]' : ''}: ${s.text}`); return o; }); };
+  job.progress(`placing ${slots.length} pictures from ${cat.length} shots`);
+  const people = (plan.story.people || []).map((p) => `${p.name} (${p.role})`).join('; ');
+  const raw = await askJson(job.L, { stage: 'place', effort: 'high', maxTokens: 60000, system: SYSTEM.replace('{OVERLAYS}', String(Math.max(5, Math.round(slots.length / 9)))), user: [`TITLE: ${parsed.title}`, `PEOPLE: ${people}`, '', 'SLOTS', ...rows(slots), '', 'SHOTS (id | length | from | quality | setting | what it shows)', ...cat.map(line)].join('\n') });
+
+  const uses = new Map(); const chosen = new Map(); const tried = new Map(slots.map((s) => [s.id, new Set()])); const perVideo = {};
+  const put = (slot, shot, inPt) => { chosen.set(slot.id, { k: shot.k, in: inPt }); uses.set(shot.key, [...(uses.get(shot.key) || []), { at: slot.start, in: inPt, slot: slot.id }]); tried.get(slot.id).add(shot.k); perVideo[shot.videoId] = (perVideo[shot.videoId] || 0) + 1; };
+  const take = (slot) => { const c = chosen.get(slot.id); if (!c) return; const shot = byK.get(c.k); uses.set(shot.key, (uses.get(shot.key) || []).filter((x) => x.slot !== slot.id)); perVideo[shot.videoId]--; chosen.delete(slot.id); };
+  const tryPut = (slot, ks) => { for (const k of ks || []) { const shot = byK.get(k); if (!shot || tried.get(slot.id).has(k) || (!shot.library && (perVideo[shot.videoId] || 0) >= PLACE.perVideo)) continue; const at = fit(shot, slot, uses); if (at != null) { put(slot, shot, at); return true; } } return false; };
+  const want = new Map((raw.slots || []).map((s) => [s.t, s.shots])); const wish = new Map();
+  for (const s of slots) tryPut(s, want.get(s.id));
+
+  // ask again for slots without a usable shot, look at every new choice, replace what does not fit
+  const dir = job.sub('match'); const scores = new Map(); const kept = new Map();
+  for (let round = 1; round <= PLACE.rounds; round++) {
+    const open = slots.filter((s) => !chosen.has(s.id));
+    if (open.length) {
+      const free = cat.filter((s) => (uses.get(s.key) || []).length < PLACE.maxUses);
+      const idx = new Map(slots.map((s, i) => [s.id, i]));
+      const ctx = open.map((s) => { const i = idx.get(s.id); const near = (j) => { const c = slots[j] && chosen.get(slots[j].id); return c ? byK.get(c.k).shows : '-'; }; return `${s.id} (${(s.end - s.start).toFixed(1)}s, at ${Math.round(s.start)}s)${s.jewel ? ' [JEWEL]' : ''}: ${s.text}\n   before: "${slots[i - 1]?.text || ''}" (picture: ${near(i - 1)}) | after: "${slots[i + 1]?.text || ''}" (picture: ${near(i + 1)})${wish.get(s.id) ? `\n   wanted: ${wish.get(s.id)}` : ''}\n   already refused: ${[...tried.get(s.id)].join(', ') || '-'}`; });
+      const again = await askJson(job.L, { stage: 'place-again', effort: 'medium', maxTokens: 30000, system: SYSTEM.replace('{OVERLAYS}', '0') + '\nOnly the listed slots are still open. Give 6 different shots for each, best first, no overlays and no chapters. A shot already used within 100 seconds of the slot cannot be used.', user: [`TITLE: ${parsed.title}`, `PEOPLE: ${people}`, '', 'OPEN SLOTS', ...ctx, '', 'SHOTS STILL FREE', ...free.map((s) => line(s) + ((uses.get(s.key) || []).length ? ` | used at ${uses.get(s.key).map((x) => Math.round(x.at)).join(', ')}s` : ''))].join('\n') });
+      const more = new Map((again.slots || []).map((s) => [s.t, s.shots]));
+      for (const s of open) if (!tryPut(s, more.get(s.id))) {
+        // nothing new fits: go back to the best picture seen before, else any free library shot of the same scene
+        const b = kept.get(s.id); const ok = b && fit(byK.get(b.k), s, uses);
+        if (b && ok != null) put(s, byK.get(b.k), ok);
+        else { const i = idx.get(s.id); const near = [i - 1, i + 1].map((j) => slots[j] && chosen.get(slots[j].id)).filter(Boolean).map((c) => byK.get(c.k).setting); tryPut(s, free.filter((x) => x.library).sort((x, y) => Number(near.includes(y.setting)) - Number(near.includes(x.setting)) || y.quality - x.quality).map((x) => x.k)); }
+      }
+    }
+    const look = slots.filter((s) => chosen.has(s.id) && scores.get(s.id)?.k !== chosen.get(s.id).k);
+    const batches = []; for (let i = 0; i < look.length; i += PLACE.batch) batches.push(look.slice(i, i + PLACE.batch));
+    const res = await pool(batches, 4, async (b) => {
+      const list = []; const images = [];
+      for (const s of b) { const c = chosen.get(s.id); const shot = byK.get(c.k); const f = await frameAt(shot.file, c.in + (s.end - s.start) / 2, path.join(dir, `${s.id}_${shot.k}.jpg`), 640); if (f) { list.push([s, shot]); images.push({ path: f }); } }
+      if (!images.length) return;
+      const ans = await askJson(job.L, { stage: 'match', effort: 'low', maxTokens: 8000, system: CHECK, images, user: `VIDEO: ${parsed.title}\nPEOPLE: ${people}\n` + list.map(([s, shot]) => `${s.id}${s.jewel ? ' (dark text card over it: any calm mood picture is fine)' : ''}: "${s.text}" | source: ${shot.library ? 'library' : shot.title}`).join('\n') + '\nThe frames follow in the same order.' });
+      for (const [s, shot] of list) { const v = (ans.slots || []).find((x) => x.t === s.id); if (v) scores.set(s.id, { k: shot.k, score: Number(v.score) || 0, why: String(v.why || '').slice(0, 160), want: String(v.want || '').slice(0, 80) }); }
+    });
+    if (res.some((r) => /cost cap/.test(r?.error || ''))) throw new CapError(res.find((r) => r?.error).error);
+    const weak = slots.filter((s) => chosen.has(s.id) && scores.get(s.id)?.k === chosen.get(s.id).k && scores.get(s.id).score < PLACE.pass);
+    job.log(`picture check round ${round}: ${look.length} looked at, ${weak.length} do not fit, ${slots.length - chosen.size} open`);
+    if (round === PLACE.rounds || (!weak.length && chosen.size === slots.length)) break;
+    for (const s of weak) { const v = scores.get(s.id); if (!kept.has(s.id) || kept.get(s.id).score < v.score) kept.set(s.id, { k: v.k, score: v.score }); wish.set(s.id, v.want); take(s); }
+  }
+  for (const s of slots) { // the best of all rounds wins
+    const b = kept.get(s.id); const now = scores.get(s.id);
+    if (b && now && b.score > now.score) { take(s); const at = fit(byK.get(b.k), s, uses); if (at != null) { put(s, byK.get(b.k), at); scores.set(s.id, { k: b.k, score: b.score, why: 'best of the rounds' }); } else tryPut(s, [now.k]) || tryPut(s, cat.filter((x) => x.library).map((x) => x.k)); }
+  }
+  const out = slots.map((s) => { const c = chosen.get(s.id); if (!c) return { ...s, shot: null }; const { k, ...shot } = byK.get(c.k); return { ...s, shot, in: c.in, score: scores.get(s.id)?.k === k ? scores.get(s.id).score : null, why: scores.get(s.id)?.why || '', spare: (want.get(s.id) || []).filter((x) => x !== k && byK.has(x)).map((x) => byK.get(x)).filter((x) => x.len >= s.end - s.start && !uses.get(x.key)?.length).slice(0, 2) }; });
+  const missing = out.filter((s) => !s.shot);
+  if (missing.length) throw new Error(`${missing.length} moments have no picture`);
+  const { overlays, fixes } = checkOverlays(slots, raw.overlays, parsed);
+  for (const f of fixes) job.log('overlay fix:', f);
+  const chapters = Object.fromEntries((raw.chapters || []).filter((c) => c?.title).map((c) => [c.n, String(c.title).replace(/^\d+[.)]\s*/, '').slice(0, 44)]));
+  const sc = out.map((s) => s.score).filter((x) => x != null); const avg = +(sc.reduce((a, b) => a + b, 0) / (sc.length || 1)).toFixed(2);
+  const weak = out.filter((s) => s.score != null && s.score < PLACE.pass).length;
+  job.log(`place: ${out.length} pictures, average fit ${avg}, ${weak} still weak, ${out.filter((s) => s.shot.library).length} from the library, ${overlays.length} overlays`);
+  if (weak > out.length * 0.08) job.warn(`${weak} of ${out.length} pictures are weak: too little fitting footage`);
+  return { slots: out, overlays, chapters, funnel: { slots: out.length, shots: cat.length, avgFit: avg, weak, library: out.filter((s) => s.shot.library).length } };
 }
 
 /** Break a card line at word ends (never cut a word); at most 2 rows. */
@@ -61,56 +179,19 @@ export function wrapLine(text, width = 34) {
   return rows.slice(0, 2);
 }
 
-const numbersIn = (s) => (String(s).match(/\d[\d,]*/g) || []).map((x) => x.replace(/,/g, ''));
-
-/** Keep only choices that hold up: known ids, speech clips within the length limits, share cap, grounded numbers. */
-export function checkPlace(parsed, voice, cat, raw) {
-  const fixes = [];
-  const byK = new Map(cat.map((x) => [x.k, x.clip]));
-  const units = parsed.sections.flatMap((s) => s.items.filter((i) => i.t === 'say').map((i) => ({ id: i.id, text: i.text, section: s.n })));
-  const unitById = new Map(units.map((u) => [u.id, u]));
-  const assign = {};
-  for (const u of raw.units || []) if (unitById.has(u.id)) assign[u.id] = (u.clips || []).map((k) => byK.get(k)?.key).filter(Boolean).slice(0, 3);
-  const narration = voice.timeline.total;
-  const maxSound = (narration * PLACE.maxShare) / (1 - PLACE.maxShare);
-  const sound = []; const used = new Set(); let seconds = 0;
-  const order = new Map(units.map((u, i) => [u.id, i]));
-  for (const s of [...(raw.sound || [])].sort((a, b) => (order.get(a.after) ?? 0) - (order.get(b.after) ?? 0))) {
-    const c = byK.get(s.clip);
-    if (!unitById.has(s.after) || !c) { fixes.push(`sound ${s.clip} after ${s.after}: unknown id`); continue; }
-    if (!canSound(c)) { fixes.push(`sound ${s.clip}: not a usable speaking clip`); continue; }
-    if (used.has(c.key) || sound.some((x) => x.after === s.after)) { fixes.push(`sound ${s.clip}: repeated`); continue; }
-    if (seconds + c.seconds > maxSound) { fixes.push(`sound ${s.clip}: over the ${PLACE.maxShare * 100}% share`); continue; }
-    used.add(c.key); seconds += c.seconds; sound.push({ after: s.after, key: c.key, seconds: c.seconds });
+/** Overlays that hold up: known slot, numbers that are in the script, one fact per section, few big ones, none on a jewel. */
+export function checkOverlays(slots, raw, parsed) {
+  const fixes = []; const byId = new Map(slots.map((s) => [s.id, s])); const out = [];
+  const nums = new Set(numbersIn(parsed.sections.flatMap((s) => s.items.map((i) => i.text || '')).join(' ')));
+  const facts = new Set(); let big = 0; const busy = new Set();
+  for (const o of raw || []) {
+    const s = byId.get(o.t); if (!s || !['tag', 'fact', 'big'].includes(o.kind) || !o.title || s.jewel || busy.has(s.id)) continue;
+    const title = String(o.title).slice(0, o.kind === 'fact' ? 40 : 28); const lines = o.kind === 'fact' ? (o.lines || []).slice(0, 3).flatMap((l) => wrapLine(l)) : [];
+    const bad = numbersIn([title, ...lines].join(' ')).filter((n) => !nums.has(n));
+    if (bad.length) { fixes.push(`"${title}": number ${bad.join(', ')} is not in the script`); continue; }
+    if (o.kind === 'fact') { if (facts.has(s.section) || !lines.length) continue; facts.add(s.section); }
+    if (o.kind === 'big' && ++big > 4) continue;
+    busy.add(s.id); out.push({ slot: s.id, kind: o.kind, title, lines });
   }
-  const scriptNumbers = new Set(numbersIn(units.map((u) => u.text).join(' ')));
-  const clipNumbers = new Set(numbersIn(cat.map((x) => `${x.clip.text || ''} ${x.clip.title || ''} ${x.clip.what || ''}`).join(' ')));
-  const overlays = []; const factSections = new Set(); const named = new Set();
-  let tags = 0; const tagBudget = Math.max(1, Math.round(units.length / 6));
-  for (const o of raw.overlays || []) {
-    const u = unitById.get(o.unit);
-    if (!u || !['tag', 'fact', 'name'].includes(o.kind) || !o.title) continue;
-    const title = String(o.title).slice(0, o.kind === 'tag' ? 26 : 40);
-    const lines = (Array.isArray(o.lines) ? o.lines : []).slice(0, 3).flatMap((l) => wrapLine(l));
-    const unknown = numbersIn([title, ...lines].join(' ')).filter((n) => !scriptNumbers.has(n) && !clipNumbers.has(n));
-    if (unknown.length) { fixes.push(`overlay "${title}": number ${unknown.join(',')} is not in the script or clips`); continue; }
-    if (o.kind === 'fact') { if (factSections.has(u.section) || !lines.length) continue; factSections.add(u.section); }
-    if (o.kind === 'name') { if (named.has(title.toLowerCase())) continue; named.add(title.toLowerCase()); }
-    if (o.kind === 'tag' && ++tags > tagBudget) continue;
-    overlays.push({ unit: u.id, kind: o.kind, title, lines });
-  }
-  const missing = (raw.missing || []).filter((m) => m?.ask && ['news', 'words', 'broll', 'visuals'].includes(m.type)).slice(0, PLACE.retryNeeds);
-  return { assign, sound, overlays, missing, share: +(seconds / (narration + seconds || 1)).toFixed(3), fixes };
-}
-
-export async function placeClips(job, parsed, plan, voice, pools, verdicts) {
-  const cat = catalog(pools, verdicts);
-  if (!cat.length) throw new Error('no usable clips at all');
-  const target = Math.round((voice.timeline.total * PLACE.share) / (1 - PLACE.share));
-  const raw = await askJson(job.L, { stage: 'place', system: SYSTEM.replace('{TARGET}', String(target)), user: placeInput(parsed, plan, voice, cat), effort: 'high', maxTokens: 40000 });
-  const out = checkPlace(parsed, voice, cat, raw);
-  for (const f of out.fixes) job.log('place fix:', f);
-  job.log(`place: ${out.sound.length} clips with sound (${Math.round(out.share * 100)}%), ${out.overlays.length} overlays, ${out.missing.length} still missing`);
-  if (out.share < PLACE.minShare) job.warn(`clips with sound are ${Math.round(out.share * 100)}% (target ${PLACE.share * 100}%): not enough strong speaking clips`);
-  return out;
+  return { overlays: out, fixes };
 }

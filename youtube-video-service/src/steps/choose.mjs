@@ -1,0 +1,159 @@
+// Step 5: choose the clips that play WITH THEIR OWN SOUND, before the voice is made, so the narration can lead into them.
+// Every speaking clip is transcribed with word times (from the full source video when we still have it, so a sentence that
+// the search cut off can be completed). Sol picks whole sentences, writes the short line the host says before the clip, and
+// a second, independent check throws out weak, unclear or risky picks.
+import fs from 'node:fs';
+import path from 'node:path';
+import { askJson, transcribe, numbersIn, sh, pool, CFG, CapError } from '../lib.mjs';
+
+export const SOUND = { share: 0.24, maxShare: 0.33, min: 4, max: 24, maxClips: 44, before: 7, after: 14, maxTotal: 9 * 60, bridgeWords: 18, perVideo: 2 };
+
+/** Join Whisper words into sentences, using the punctuation of the full text. A pause over 0.9 s also ends a sentence. */
+export function sentences(tr) {
+  const tokens = String(tr.text).split(/\s+/).filter(Boolean);
+  const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const out = []; let cur = null, t = 0;
+  for (const [i, w] of tr.words.entries()) {
+    let tok = w.w;
+    for (let k = t; k < Math.min(tokens.length, t + 5); k++) if (norm(tokens[k]) === norm(w.w)) { tok = tokens[k]; t = k + 1; break; }
+    if (!cur) cur = { words: [], s: w.s };
+    cur.words.push({ w: tok, s: w.s, e: w.e });
+    const gap = (tr.words[i + 1]?.s ?? 1e9) - w.e;
+    if (/[.?!]["”’)]?$/.test(tok) || gap > 0.9) { out.push(cur); cur = null; }
+  }
+  if (cur) out.push(cur);
+  return out.map((x, i) => ({ i: i + 1, s: x.words[0].s, e: x.words[x.words.length - 1].e, text: x.words.map((y) => y.w).join(' '), words: x.words }));
+}
+
+/** The widest piece of video we can use around a clip: the cached source when it is still there, else the clip's own file. */
+export function sourceWindow(clip) {
+  const src = path.join(CFG.footageCache, `v_${clip.videoId}`, 'src.mp4');
+  if (clip.end > clip.start && fs.existsSync(src)) { const from = Math.max(0, clip.start - SOUND.before); return { file: src, from, len: clip.end - from + SOUND.after }; }
+  return { file: clip.file, from: 0, len: clip.seconds };
+}
+
+async function hear(job, clip) {
+  const w = sourceWindow(clip); const dir = job.sub('speech');
+  const f = path.join(dir, clip.key.replace(/\W/g, '_') + '.m4a');
+  const saved = f + '.json';
+  if (fs.existsSync(saved)) return JSON.parse(fs.readFileSync(saved, 'utf8'));
+  const r = await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', w.from.toFixed(2), '-t', w.len.toFixed(2), '-i', w.file, '-vn', '-ac', '1', '-c:a', 'aac', f], { timeoutMs: 5 * 60_000 });
+  if (r.code !== 0) return null;
+  const tr = await transcribe(job.L, f, { stage: 'hear', prompt: `${clip.title}. ${clip.speaker}` });
+  const out = { file: w.file, from: w.from, len: w.len, sentences: sentences(tr) };
+  fs.writeFileSync(saved, JSON.stringify(out)); fs.rmSync(f, { force: true });
+  return out;
+}
+
+const SYSTEM = `You are the senior editor of "Unique Mecca Audio", a documentary-style YouTube channel. The host (62, served 26 years
+federal) narrates; his voice is a clone reading the script below. At chosen moments his voice STOPS and a real clip plays WITH
+ITS OWN SOUND. You choose those moments and write the short line the host says to lead into each one.
+
+You get the script as numbered units, and speaking clips with numbered sentences.
+
+Choose clips ("sound"):
+- Total about {TARGET} seconds, spread over the whole video; the first one within the first 3 or 4 units. {COUNT} clips is about right.
+- 6 to 20 seconds each. Give the first and last sentence number: start where a thought starts and end where it ends. It must be
+  understandable without anything else. Skip rambling, crosstalk, half sentences, ads, song lyrics.
+- Best: the main person's own words, a judge, lawyer, witness, officer or family member, a reporter stating the key fact, a former
+  prisoner describing what the host is talking about. It must add something the narration does not already say word for word.
+- It must follow naturally from the unit it is placed after ("after"). Never place one after a [JEWEL] unit, never two after the same unit
+  and leave at least two units between clips.
+- Fewer is right when the material is weak. Never pad.
+Lead-in ("lead"): one line the host says right before the clip, at most ${SOUND.bridgeWords} words, plain spoken American English in his voice
+("Listen to how the judge put it." / "Here's Fredo, in his own words."). It tells the viewer who is about to speak, or why to listen.
+- Only facts you can see in the clip data. Name the speaker ONLY if "speaker" or the title makes it certain; otherwise say what they are ("a reporter
+  on the case", "a man who lived it"). No new claims, no numbers, nothing about the host's own life.
+"react" is optional and usually empty: at most 12 words the host says right after the clip, only when the next unit would feel abrupt.
+"label": the name label on screen for the speaker, "" when not certain (e.g. "Fredo Bang" or "News report").
+Risk rule: people in these stories may have open cases. Do NOT choose a clip where a person with a pending case appears to admit or
+brag about a crime, a clip accusing a named person of something not charged, or anything about minors or sexual content. Set "risk" to "none", "low" or
+"high"; high ones are not used.
+"missing": only when good material is far short of the target: up to 2 more searches {"type":"words|news","ask":"..."} that would find real voices for this script.
+
+Answer with JSON only: {"sound":[{"after":"u4","clip":"k3","from":2,"to":4,"lead":"...","react":"","label":"","risk":"none","why":"..."}],"missing":[]}`;
+
+const CRITIC = `You are a strict second editor. For each planned moment you get what the host says before, his lead-in, the exact words of the clip,
+and what he says after. Score 0-10 how good this moment is for the viewer: does the clip start and end on a complete thought, is it understandable, does it
+really fit this point of the story, is the lead-in true for this clip? 7 = good, 5 = weak, below 5 = remove. "risk" high when a person with an open case
+appears to admit a crime, when a named person is accused beyond the charges, or it involves minors or sexual content.
+If only the lead-in is wrong, give a corrected "lead" (at most ${SOUND.bridgeWords} words, no new facts). JSON only:
+{"moments":[{"id":1,"score":0,"risk":"none|low|high","lead":"","why":""}]}`;
+
+const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
+
+/** Keep only choices that hold up in code: known ids, whole sentences, lengths, spacing, share, grounded lead-ins. */
+export function checkSound(units, cat, raw, narration) {
+  const fixes = []; const order = new Map(units.map((u, i) => [u.id, i])); const byK = new Map(cat.map((x) => [x.k, x]));
+  const budget = Math.min((narration * SOUND.maxShare) / (1 - SOUND.maxShare), Math.max(40, SOUND.maxTotal - narration));
+  const scriptNums = new Set(numbersIn(units.map((u) => u.text).join(' ')));
+  const out = []; let total = 0; const used = new Set(); const perVideo = {};
+  for (const s of [...(raw.sound || [])].sort((a, b) => (order.get(a.after) ?? 1e9) - (order.get(b.after) ?? 1e9))) {
+    const x = byK.get(s.clip); let at = order.get(s.after);
+    const no = (why) => fixes.push(`sound ${s.clip} after ${s.after}: ${why}`);
+    if (!x || at == null) { no('unknown id'); continue; }
+    if (s.risk === 'high') { no('held back, high risk: ' + (s.why || '')); continue; }
+    if (units[at].jewel) at -= 1; // a jewel closes its section: the clip goes before it
+    if (at < 0 || units[at].jewel) { no('no place beside a jewel'); continue; }
+    const list = x.heard.sentences; const a = list.find((y) => y.i === Number(s.from)), b = list.find((y) => y.i === Number(s.to));
+    if (!a || !b || b.i < a.i) { no('unknown sentences'); continue; }
+    if (b.i === list.length && !/[.?!]["”’)]?$/.test(b.text)) { no('the last sentence is not complete in our copy'); continue; }
+    const len = b.e - a.s;
+    if (len < SOUND.min || len > SOUND.max) { no(`${len.toFixed(1)} s long`); continue; }
+    if (used.has(x.clip.key) || (perVideo[x.clip.videoId] || 0) >= SOUND.perVideo) { no('same clip or video again'); continue; }
+    if (out.length && at - out[out.length - 1].at < 2) { no('too close to the clip before'); continue; }
+    if (total + len > budget) { no('over the share of clips with sound'); continue; }
+    const text = list.slice(a.i - 1, b.i).map((y) => y.text).join(' ');
+    const clipNums = new Set(numbersIn(`${text} ${x.clip.title}`));
+    const say = (t, max) => { const v = String(t || '').trim(); return v && words(v) <= max && numbersIn(v).every((n) => scriptNums.has(n) || clipNums.has(n) || Number(n) <= 2) ? v : ''; };
+    // small air around the words, never into the neighbour's word
+    const prev = list[a.i - 2]?.e ?? 0, next = list[b.i]?.s ?? x.heard.len;
+    const inPt = Math.max(0, a.s - Math.min(0.18, Math.max(0.03, (a.s - prev) / 2))), outPt = Math.min(x.heard.len, b.e + Math.min(0.35, Math.max(0.05, (next - b.e) / 2)));
+    used.add(x.clip.key); perVideo[x.clip.videoId] = (perVideo[x.clip.videoId] || 0) + 1; total += outPt - inPt;
+    out.push({ after: units[at].id, at, key: x.clip.key, file: x.heard.file, in: +(x.heard.from + inPt).toFixed(3), out: +(x.heard.from + outPt).toFixed(3), seconds: +(outPt - inPt).toFixed(3), lead: say(s.lead, SOUND.bridgeWords + 4), react: say(s.react, 14), label: String(s.label || '').slice(0, 40), text, words: list.slice(a.i - 1, b.i).flatMap((y) => y.words).map((w) => ({ w: w.w, s: +(w.s - inPt).toFixed(2), e: +(w.e - inPt).toFixed(2) })), channel: x.clip.channel, title: x.clip.title, videoId: x.clip.videoId, risk: s.risk || 'none', why: String(s.why || '').slice(0, 200) });
+  }
+  return { sound: out, seconds: total, fixes };
+}
+
+export async function chooseSound(job, parsed, plan, pools, looks, { last = false } = {}) {
+  const units = parsed.sections.flatMap((s) => s.items.filter((i) => i.t === 'say').map((i) => ({ id: i.id, text: i.text, jewel: i.jewel, section: s.n })));
+  const narration = parsed.stats.estSeconds;
+  const all = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()]
+    .filter((c) => ['words', 'news'].includes(c.needType) && looks[c.key] && looks[c.key].quality >= 4 && c.who !== 'commentator' && c.who !== 'song')
+    .sort((a, b) => Number(b.strong) - Number(a.strong)).slice(0, SOUND.maxClips);
+  job.progress(`listening to ${all.length} speaking clips`);
+  const heard = await pool(all, 4, (c) => hear(job, c));
+  const capped = heard.find((h) => /cost cap/.test(h?.error || '')); if (capped) throw new CapError(capped.error);
+  const cat = all.map((clip, i) => ({ k: `k${i + 1}`, clip, heard: heard[i] })).filter((x) => x.heard?.sentences?.length);
+  if (!cat.length) { job.warn('no speaking clips at all: the video is narration only'); return { sound: [], missing: [], funnel: { sound: 0 } }; }
+  const target = Math.round(Math.min((narration * SOUND.share) / (1 - SOUND.share), SOUND.maxTotal - narration - 20));
+  const user = [`TITLE: ${parsed.title}`, `Narration is about ${narration} s.`, '', 'SCRIPT'];
+  for (const s of parsed.sections) { user.push(`## ${s.n}. ${s.title}`); for (const u of units.filter((x) => x.section === s.n)) user.push(`${u.id}${u.jewel ? ' [JEWEL]' : ''}: ${u.text}`); }
+  user.push('', 'SPEAKING CLIPS');
+  for (const { k, clip: c, heard: h } of cat) {
+    user.push(`${k} | video: "${c.title}" by ${c.channel || '?'} | speaker (from the search, may be wrong): ${c.speaker || '?'} | kind: ${c.who || '?'} | picture: ${looks[c.key].shows} | note: ${c.note.slice(0, 160)}`);
+    for (const x of h.sentences) user.push(`   ${x.i}. (${(x.e - x.s).toFixed(1)}s) ${x.text}`);
+  }
+  const system = SYSTEM.replace('{TARGET}', String(target)).replace('{COUNT}', `${Math.max(3, Math.round(target / 15))} to ${Math.max(4, Math.round(target / 11))}`);
+  const raw = await askJson(job.L, { stage: 'choose', system, user: user.join('\n'), effort: 'high', maxTokens: 40000 });
+  const first = checkSound(units, cat, raw, narration);
+  for (const f of first.fixes) job.log('choose fix:', f);
+  let sound = first.sound;
+  if (sound.length) {
+    const idx = new Map(units.map((u, i) => [u.id, i]));
+    const ans = await askJson(job.L, { stage: 'critic', system: CRITIC, effort: 'medium', maxTokens: 12000, user: sound.map((s, i) => `MOMENT ${i + 1}\nHOST BEFORE: ${units[idx.get(s.after)].text}\nLEAD-IN: ${s.lead || '(none)'}\nCLIP (${s.seconds.toFixed(0)}s, "${s.title}" by ${s.channel}, label "${s.label}"): ${s.text}\nHOST AFTER: ${s.react ? s.react + ' ' : ''}${units[idx.get(s.after) + 1]?.text || '(end)'}`).join('\n\n') });
+    sound = sound.filter((s, i) => {
+      const m = (ans.moments || []).find((x) => Number(x.id) === i + 1); if (!m) return true;
+      s.score = Number(m.score) || 0;
+      if (m.lead && words(m.lead) <= SOUND.bridgeWords + 4 && !numbersIn(m.lead).some((n) => Number(n) > 2)) s.lead = String(m.lead).trim();
+      if (m.risk === 'high' || s.score < 6) { job.log(`critic removed the clip after ${s.after}: score ${s.score}, risk ${m.risk}: ${m.why}`); return false; }
+      return true;
+    });
+  }
+  const seconds = sound.reduce((n, s) => n + s.seconds, 0); const share = +(seconds / (narration + seconds)).toFixed(3);
+  const missing = !last && share < 0.17 ? (raw.missing || []).filter((m) => m?.ask && ['words', 'news'].includes(m.type)).slice(0, 2).map((m, i) => ({ id: `x${i + 1}`, type: m.type, ask: String(m.ask) })) : [];
+  job.log(`choose: ${sound.length} clips with sound, ${Math.round(seconds)} s (${Math.round(share * 100)}%)${missing.length ? `, searching for ${missing.length} more` : ''}`);
+  for (const s of sound) job.log(`  after ${s.after} [${s.score}] ${s.seconds.toFixed(0)}s ${s.label || s.channel}: "${s.lead}" -> ${s.text.slice(0, 110)}`);
+  if (last && share < 0.15) job.warn(`clips with sound are only ${Math.round(share * 100)}%`);
+  return { sound, missing, share, funnel: { listened: cat.length, sound: sound.length, share } };
+}

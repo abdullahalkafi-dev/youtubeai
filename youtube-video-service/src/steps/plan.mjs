@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { askJson, parseJson } from '../lib.mjs';
 
-export const PLAN_CAPS = { needs: 9, evidence: 4 };
+export const PLAN_CAPS = { needs: 7, evidence: 12 };
 
 const SYSTEM = `You are the senior video editor for "Unique Mecca Audio", a 156K-subscriber YouTube channel. The host is 62
 and served 26 years in federal prison; he talks about hip-hop artists' legal cases, prison life, crime and consequences.
@@ -38,8 +38,15 @@ Footage comes from our search engine ("Find Clips"). You write the searches ("ne
 - type "visuals": footage of a place or thing, no specific person (prison cell blocks, a federal courthouse, police
   lights at night, a prison yard). Places and things only, never private people. Ask like: "Footage of <thing>."
 Rules for needs: at most ${PLAN_CAPS.needs} needs for the whole video, so merge: one broll need per main person, one news
-need per event, one or two visuals needs for the mood loops. Every need must be used by at least one unit. Use full
-names as the public knows them (stage names), add the real name only if the script uses it.
+need per event, and one "words" need per main person (their own interviews and statements), plus "words" needs for
+people whose real voices carry the script's lesson (former prisoners, families, lawyers, judges explaining the exact
+thing this script talks about), because clips with sound should fill about a quarter of the video.
+We already own a checked library of GENERAL footage: prison cells, corridors, yards, doors, keys, prison phones, visiting
+rooms, courthouses, courtrooms, police lights, handcuffs, city streets at night, cars at night, a phone in the dark,
+families, Christmas, money, jewellery, podcasts studios. Do NOT search for those. A "visuals" need is only for something
+specific the library cannot have (a named prison, a neighbourhood in a named decade, a named building).
+Every need must be used by at least one unit. Use full names as the public knows them (stage names), add the real name
+only if the script uses it. Write each ask short and plain (at most 45 words).
 
 Truth rules: only facts in the script or its notes. Mark identity carefully: if the line is about a person, the visual
 must be that person or their event; never show a different person "as" them. No violence or gore as visuals.
@@ -48,9 +55,10 @@ Answer with JSON only:
 {
  "story": {"subject": "...", "kind": "legal case | prison life | news event | lesson", "people": [{"name": "...", "role": "...", "main": true}], "places": ["..."], "events": [{"what": "...", "when": "..."}]},
  "needs": [{"id": "n1", "type": "news|words|broll|visuals", "ask": "...", "why": "..."}],
- "sections": [{"n": 1, "mood": "short description of the mood footage", "loop_need": "n?"}],
+ "sections": [{"n": 1, "mood": "short description of the mood footage", "loop_need": "n? or null"}],
  "units": [{"id": "u1", "mode": "broll|loop|card|evidence", "see": "what the viewer sees (one short line)", "need": "n?", "names": ["people visible or named on screen"], "card": null or {"style": "number|quote|date|status|jewel", "text": "..."}, "evidence": null or {"need": "n?", "what": "the exact moment to play", "seconds": 10}}]
 }
+Leave "need" null when general library footage fits the line best.
 Every unit id given must appear exactly once in "units", in order. For "card" units also set "need" (footage behind
 the card). For "evidence" units: "mode" stays what plays under the unit's own voice, and "evidence" describes the
 clip that plays AFTER it with sound.`;
@@ -88,12 +96,11 @@ export function checkPlan(parsed, plan) {
     for (const it of s.items.filter((i) => i.t === 'say')) {
       let u = byId.get(it.id);
       if (!u) { fixes.push(`${it.id}: missing, set to loop`); u = { id: it.id, mode: 'loop', see: 'section mood footage', need: null, names: [], card: null, evidence: null }; }
-      u = { id: it.id, mode: ['broll', 'loop', 'card', 'evidence'].includes(u.mode) ? u.mode : 'broll', see: String(u.see || ''), need: needIds.has(u.need) ? u.need : null, names: Array.isArray(u.names) ? u.names.slice(0, 4) : [], card: u.card && u.card.text ? { style: u.card.style || 'quote', text: String(u.card.text).slice(0, 90) } : null, evidence: u.evidence && needIds.has(u.evidence.need) ? { need: u.evidence.need, what: String(u.evidence.what || ''), seconds: Math.max(5, Math.min(35, Number(u.evidence.seconds) || 10)) } : null, section: s.n };
+      u = { id: it.id, mode: ['broll', 'loop', 'card', 'evidence'].includes(u.mode) ? u.mode : 'broll', see: String(u.see || ''), need: needIds.has(u.need) ? u.need : null, names: Array.isArray(u.names) ? u.names.slice(0, 4) : [], card: u.card && u.card.text ? { style: u.card.style || 'quote', text: String(u.card.text).slice(0, u.card.style === 'jewel' ? 220 : 90) } : null, evidence: u.evidence && needIds.has(u.evidence.need) ? { need: u.evidence.need, what: String(u.evidence.what || ''), seconds: Math.max(5, Math.min(35, Number(u.evidence.seconds) || 10)) } : null, section: s.n };
       if (u.mode === 'evidence') u.mode = u.need ? 'broll' : 'loop';
-      if (jewelIds.has(it.id) && (!u.card || u.card.style !== 'jewel')) { u.card = { style: 'jewel', text: textOf.get(it.id).slice(0, 90) }; fixes.push(`${it.id}: jewel card added`); }
+      if (jewelIds.has(it.id) && (!u.card || u.card.style !== 'jewel')) { u.card = { style: 'jewel', text: textOf.get(it.id).slice(0, 220) }; fixes.push(`${it.id}: jewel card added`); }
       if (u.card && u.mode !== 'card') u.mode = 'card';
       if (u.evidence && ++evidence > PLAN_CAPS.evidence) { u.evidence = null; fixes.push(`${it.id}: evidence over the cap of ${PLAN_CAPS.evidence}, removed`); }
-      if (!u.need) u.need = sectionLoop.get(s.n) || fallbackLoop;
       units.push(u);
     }
   }

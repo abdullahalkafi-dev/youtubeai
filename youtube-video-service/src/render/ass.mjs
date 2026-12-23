@@ -23,6 +23,7 @@ Style: Credit,Roboto,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100
 Style: Tag,Anton,58,&H00FFFFFF,&H000000FF,&H001E1EC8,&H00000000,0,0,0,0,100,100,2,0,3,14,0,7,70,70,70,1
 Style: Fact,Roboto Black,42,&H00FFFFFF,&H000000FF,&H28101010,&H00000000,-1,0,0,0,100,100,0,0,3,22,0,6,70,90,0,1
 Style: Name,Roboto Black,46,&H00101010,&H000000FF,&H0000D7FF,&H00000000,-1,0,0,0,100,100,0,0,3,12,0,1,70,70,150,1
+Style: Big,Anton,170,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,2,0,1,8,4,5,120,120,0,1
 Style: Box,Roboto,10,&H00000000,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
@@ -45,6 +46,17 @@ export function captionChunks(text, start, end) {
   return chunks.map((c) => { const d = span * (c.length / total); const o = { text: c, start: t, end: t + d }; t += d; return o; });
 }
 
+/** A jewel's sentences, each on its own row, long ones broken at word ends. */
+export function jewelRows(text, width = 40) {
+  const rows = [];
+  for (const x of String(text).match(/[^.?!]+[.?!]+["”’]?|[^.?!]+$/g) || [text]) {
+    let cur = '';
+    for (const w of x.trim().split(/\s+/)) { if (cur && `${cur} ${w}`.length > width) { rows.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w; }
+    if (cur) rows.push(cur);
+  }
+  return rows;
+}
+
 /** events: [{kind: caption|card|jewel|chapter|credit|tag|fact|name, text, lines?, start, end}] -> ASS file text. */
 export function buildAss(events) {
   const lines = [];
@@ -52,12 +64,14 @@ export function buildAss(events) {
   for (const ev of events) {
     const { start: s, end: e } = ev;
     if (e - s < 0.05) continue;
-    if (ev.kind === 'caption') dial(5, s, e, 'Caption', esc(ev.text));
+    if (ev.kind === 'caption') dial(5, s, e, 'Caption', `${ev.top ? '{\\an8}' : ''}${esc(ev.text)}`);
+    else if (ev.kind === 'big') dial(4, s, e, 'Big', `{\\fad(80,200)\\fscx112\\fscy112\\t(0,220,\\fscx100\\fscy100)}${esc(ev.text.toUpperCase())}`);
     else if (ev.kind === 'card') dial(4, s, e, 'Card', `{\\fad(180,180)}${esc(ev.text.toUpperCase())}`);
     else if (ev.kind === 'jewel') {
       dial(2, s, e, 'Box', `{\\fad(250,250)\\p1\\1c&H000000&\\1a&H40&}m 0 0 l 1920 0 1920 1080 0 1080{\\p0}`);
-      dial(3, s, e, 'JewelTag', `{\\fad(250,250)\\pos(960,330)}JEWEL`);
-      dial(3, s, e, 'Jewel', `{\\fad(250,250)}${esc(ev.text)}`);
+      const rows = jewelRows(ev.text); const size = rows.length > 5 ? 66 : rows.length > 3 ? 78 : 92;
+      dial(3, s, e, 'JewelTag', `{\\fad(250,250)\\pos(960,${Math.round(540 - (rows.length * size * 1.25) / 2 - 70)})}JEWEL`);
+      dial(3, s, e, 'Jewel', `{\\fad(250,250)\\fs${size}}${rows.map(esc).join('\\N')}`);
     } else if (ev.kind === 'chapter') dial(4, s, e, 'Chapter', `{\\fad(200,300)}${esc(ev.text.toUpperCase())}`);
     else if (ev.kind === 'credit') dial(4, s, e, 'Credit', esc(ev.text));
     else if (ev.kind === 'tag') dial(4, s, e, 'Tag', `{\\fad(150,200)\\move(-500,70,70,70,0,280)}${esc(ev.text.toUpperCase())}`);

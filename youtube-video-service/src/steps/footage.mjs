@@ -1,13 +1,31 @@
-// Step 4: footage. Every plan need becomes one Find Clips job (the existing footage engine, internal API). No channel or
+// Step 3: footage. Every plan need becomes one Find Clips job (the existing footage engine, internal API). No channel or
 // user id is sent, so these asks never show up in the client's Find Clips list. At most 2 of ours are in the queue at
 // a time (the engine runs 2 at once), so a real ask from the client waits for one of ours at most.
 // Submitted job ids are saved at once (footage-jobs.json): a re-run waits for them instead of paying again.
+// Finished searches from the last weeks about the same people (his own Find Clips asks included) are reused for free.
 import path from 'node:path';
 import fs from 'node:fs';
 import { CFG, CapError, readJson, writeJson, sleep, pool } from '../lib.mjs';
-import { footageClips } from './edit.mjs';
 
-export const FOOTAGE = { inFlight: 2, pollMs: 20_000, waitMs: 90 * 60_000, creditUsd: 0.0025 };
+export const FOOTAGE = { inFlight: 2, pollMs: 15_000, waitMs: 90 * 60_000, creditUsd: 0.0025, reuseDays: 28, reuseMax: 8 };
+const VIOLENT = ['graphic_violence_or_drugs', 'violence_or_abuse'];
+
+/** Usable clips of one finished footage job (strong first, never violent pictures) with everything the engine learned. */
+export function footageClips(jobId, root = CFG.footageRuns) {
+  const dir = path.join(root, jobId);
+  const j = readJson(path.join(dir, 'judge.json'));
+  if (!j) return [];
+  return (j.clips || [])
+    .filter((c) => (c.final === 'KEEP' || c.final === 'MAYBE') && c.file && fs.existsSync(path.join(dir, c.file)))
+    .filter((c) => !(c.judge?.problems || []).some((p) => VIOLENT.includes(p)))
+    .map((c) => ({
+      key: `${jobId}/${c.id}`, job: jobId, file: path.join(dir, c.file), seconds: c.seconds || Math.max(1, (c.end || 0) - (c.start || 0)),
+      start: c.start || 0, end: c.end || 0, channel: c.channel || '', videoId: c.videoId, title: c.title || '', strong: c.final === 'KEEP',
+      identity: c.identity || c.judge?.identity_basis || null, who: c.judge?.who_is_talking || '', onScreen: c.judge?.person_on_screen || '',
+      problems: c.judge?.problems || [], note: c.judge?.reason || '', what: c.what || '', speaker: c.speaker || '', text: c.text || c.quote || '',
+    }))
+    .sort((a, b) => Number(b.strong) - Number(a.strong));
+}
 
 async function submit(need, story) {
   const res = await fetch(`${CFG.footageUrl}/api/footage/internal/jobs`, {
@@ -28,16 +46,38 @@ async function withJobs(fn) {
   finally { await c.close(); }
 }
 
+const plain = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Does an earlier ask talk about one of these people? Dictated asks misspell names, so one name part is enough when it is rare. */
+export function sameStory(ask, people) {
+  const a = ` ${plain(ask)} `;
+  const COMMON = new Set(['king', 'young', 'judge', 'walker', 'fisher', 'barnes', 'guy', 'lil', 'big', 'the', 'and', 'free']);
+  return people.some((name) => {
+    const n = plain(name); const parts = n.split(' ').filter((w) => w.length >= 5 && !COMMON.has(w));
+    return n.length >= 5 && (a.includes(` ${n} `) || parts.some((w) => a.includes(` ${w} `)));
+  });
+}
+
 /** Run the searches for `needs`; given = { needId: [footage job ids] } skips the search. Returns { pools, jobs }. */
-export async function getFootage(job, needs, story, given = {}) {
+export async function getFootage(job, needs, story, { given = {}, reuse = true } = {}) {
   const file = path.join(job.dir, 'footage-jobs.json');
   const saved = readJson(file, {});
-  const ids = { ...saved };
-  for (const [k, v] of Object.entries(given)) ids[k] = v;
-  const todo = needs.filter((n) => !ids[n.id]);
-  if (todo.length && !CFG.footageKey) throw new Error('FOOTAGE_INTERNAL_KEY missing');
-  const jobs = {};
+  const ids = { ...saved, ...given };
+  if (needs.some((n) => !ids[n.id]) && !CFG.footageKey) throw new Error('FOOTAGE_INTERNAL_KEY missing');
+  const jobs = {}; const old = [];
   await withJobs(async (col) => {
+    if (reuse) {
+      const people = (story?.people || []).filter((p) => p.main !== false).map((p) => p.name);
+      const since = new Date(Date.now() - FOOTAGE.reuseDays * 864e5);
+      const mine = new Set(Object.values(ids).flat());
+      const rows = await col.find({ status: 'done' }, { projection: { ask: 1, createdAt: 1, type: 1, 'result.type': 1, 'result.shown': 1 } }).sort({ createdAt: -1 }).limit(200).toArray();
+      for (const r of rows) {
+        if (mine.has(r._id) || new Date(r.createdAt) < since || !r.result?.shown || !sameStory(r.ask, people)) continue;
+        old.push({ id: r._id, type: r.result?.type || r.type || 'broll' });
+        if (old.length >= FOOTAGE.reuseMax) break;
+      }
+      if (old.length) job.log(`reusing ${old.length} earlier searches about the same people: ${old.map((o) => o.id).join(', ')}`);
+    }
     const wait = async (jobId) => {
       const until = Date.now() + FOOTAGE.waitMs;
       while (Date.now() < until) {
@@ -49,10 +89,9 @@ export async function getFootage(job, needs, story, given = {}) {
       return { status: 'timeout' };
     };
     let done = 0;
-    await pool(needs, FOOTAGE.inFlight, async (n) => {
+    const res = await pool(needs, FOOTAGE.inFlight, async (n) => {
       try {
-        const fresh = !ids[n.id];
-        if (fresh) {
+        if (!ids[n.id]) {
           job.L.check();
           ids[n.id] = [await submit(n, story)];
           saved[n.id] = ids[n.id]; writeJson(file, saved);
@@ -62,12 +101,10 @@ export async function getFootage(job, needs, story, given = {}) {
           const d = await wait(id);
           jobs[id] = { need: n.id, status: d.status, shown: d.result?.shown || 0, strong: d.result?.strong || 0 };
           // count the search cost once, and only for searches this job started
-          if (saved[n.id]?.includes(id) && d.cost) {
-            const marker = path.join(job.dir, `cost-${id}`);
-            if (!fs.existsSync(marker)) {
-              job.L.write({ stage: 'footage', footageJob: id, credits: d.cost.credits || 0, usd: +((d.cost.usd || 0) + (d.cost.credits || 0) * FOOTAGE.creditUsd).toFixed(5) });
-              fs.writeFileSync(marker, '');
-            }
+          const marker = path.join(job.dir, `cost-${id}`);
+          if (saved[n.id]?.includes(id) && d.cost && !fs.existsSync(marker)) {
+            job.L.write({ stage: 'footage', footageJob: id, credits: d.cost.credits || 0, usd: +((d.cost.usd || 0) + (d.cost.credits || 0) * FOOTAGE.creditUsd).toFixed(5) });
+            fs.writeFileSync(marker, '');
           }
           job.log(`footage ${n.id}: ${d.status}, ${d.result?.shown || 0} clips (${d.result?.strong || 0} strong)`);
         }
@@ -77,9 +114,11 @@ export async function getFootage(job, needs, story, given = {}) {
       }
       job.progress(`footage ${++done}/${needs.length}`);
     });
+    const cap = res.find((r) => /cost cap/.test(r?.error || '')); if (cap) throw new CapError(cap.error);
   });
   const pools = {};
   for (const n of needs) pools[n.id] = (ids[n.id] || []).flatMap((id) => footageClips(id)).map((c) => ({ ...c, need: n.id, needType: n.type }));
+  for (const o of old) pools[`r-${o.id}`] = footageClips(o.id).map((c) => ({ ...c, need: `r-${o.id}`, needType: o.type }));
   for (const n of needs) if (!pools[n.id].length) job.warn(`no usable clips for ${n.id}: ${n.ask.slice(0, 100)}`);
-  return { pools, jobs, funnel: Object.fromEntries(needs.map((n) => [n.id, pools[n.id].length])) };
+  return { pools, jobs, reused: old, funnel: Object.fromEntries(Object.entries(pools).map(([k, v]) => [k, v.length])) };
 }

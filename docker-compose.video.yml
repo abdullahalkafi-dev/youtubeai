@@ -2,10 +2,11 @@
 #
 # Separate compose PROJECT ("youtubeai-video"): the main deploy (deploy.sh) and the other service deploys never rebuild,
 # restart or remove it. It joins the main network only for Mongo (scripts read-only, video_jobs) and the footage
-# service's internal API. Not on nginx (no public route) until the admin page exists. Docs: docs/auto-video/ (private).
+# service's internal API. nginx sends /api/video/ to 127.0.0.1:5006. Docs: docs/auto-video/ (private).
 # Data lives on the host in /opt/video-service (runs = jobs, work = scratch). Footage folders are mounted read-only.
 #
 #   Deploy / update:  docker compose -f docker-compose.video.yml up -d --build
+#   Kill switch:      VIDEO_ENABLED=false in youtube-video-service/.env.prod, then `up -d`
 #   Run a job:        docker exec youtubeai-video-video-1 node src/run.mjs <jobId> --script-id <id>
 #   Stop entirely:    docker compose -f docker-compose.video.yml down        (keeps all data)
 name: youtubeai-video
@@ -16,6 +17,8 @@ services:
     image: youtubeai-video:latest
     env_file:
       - ./youtube-video-service/.env.prod
+    ports:
+      - '127.0.0.1:5006:5006'
     volumes:
       - /opt/video-service/runs:/vs/runs
       - /opt/video-service/work:/vs/work
@@ -30,6 +33,11 @@ services:
     pids_limit: 512
     stop_grace_period: 10s
     restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:5006/api/video/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
     networks:
       - youtubeai
 

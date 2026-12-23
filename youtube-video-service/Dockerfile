@@ -20,5 +20,5 @@ COPY src ./src
 COPY voice ./voice
 COPY test ./test
 ENTRYPOINT ["tini","--"]
-# P0: no HTTP server yet; the container idles and jobs run with `docker exec ... node src/run.mjs`.
-CMD ["sh","-c","echo 'video service idle (P0: run jobs with node src/run.mjs)'; exec sleep infinity"]
+EXPOSE 5006
+CMD ["node","src/server.mjs"]
