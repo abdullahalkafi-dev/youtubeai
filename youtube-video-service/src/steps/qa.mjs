@@ -4,7 +4,7 @@ import path from 'node:path';
 import { sh, transcribe } from '../lib.mjs';
 import { wordError } from './voice.mjs';
 
-export const QA = { black: 0.5, freeze: 7, silence: 2.2, wer: 0.12, sync: 0.35 };
+export const QA = { black: 0.5, freeze: 7, silence: 2.2, wer: 0.12, sync: 0.8 }; // sync: the words are heard by Whisper, which starts a word up to half a second early after a pause
 
 /** Typical distance (seconds) between when words should be heard and when they are heard. */
 export function syncOffset(items, heard) {

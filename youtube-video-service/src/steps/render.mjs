@@ -60,6 +60,37 @@ export function framePlan(shots, total) {
   return shots.map((s, i) => ({ ...s, frames: Math.max(1, edge[i + 1] - edge[i]) }));
 }
 
+/**
+ * A shot often starts or ends a few frames into the picture next to it: a flash of the wrong thing. edges = for each shot the time of a hard cut
+ * close to its start (`first`) and close to its end (`last`, counted from the end). A muted shot moves past the cut; a clip that speaks keeps its
+ * sound and hands those frames to the picture beside it.
+ */
+export function moveOffFlashes(shots, edges) {
+  const out = shots.map((s) => ({ ...s })); let n = 0; const r3 = (x) => +x.toFixed(3);
+  out.forEach((s, i) => {
+    const { first, last } = edges[i] || {}; const a = first == null ? 0 : first + 0.04, b = last == null ? 0 : last + 0.04;
+    if (a || b) n++;
+    if (!s.sound) { if (a) s.in = r3(s.in + a); else if (b) s.in = r3(Math.max(0, s.in - b)); return; }
+    if (a && i > 0) { out[i - 1].end = s.start = r3(s.start + a); s.in = r3(s.in + a); }
+    if (b && out[i + 1]) { const nx = out[i + 1]; s.end = nx.start = r3(nx.start - b); if (nx.in >= b) nx.in = r3(nx.in - b); }
+  });
+  return { shots: out, moved: n };
+}
+
+const NEAR = 0.6;
+/** Hard cuts in the first and the last moments of every shot. */
+async function edgeCuts(shots) {
+  const cuts = async (s, from) => {
+    const r = await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-nostats', '-ss', from.toFixed(3), '-t', String(NEAR), '-i', s.file, '-an', '-vf', "scale=160:-2,select='gt(scene,0.22)',showinfo", '-f', 'null', '-'], { timeoutMs: 120_000 });
+    return [...r.err.matchAll(/pts_time:([\d.]+)/g)].map((m) => +m[1]);
+  };
+  return pool(shots, 2, async (s) => {
+    const len = s.end - s.start; if (len < 2 * NEAR + 0.5) return {};
+    const a = await cuts(s, s.in), b = await cuts(s, s.in + len - NEAR);
+    return { first: a.length ? Math.max(...a) : null, last: b.length ? NEAR - Math.min(...b) : null };
+  });
+}
+
 async function makePieces(job, shots, dir) {
   let done = 0;
   const res = await pool(shots, 2, async (s, i) => {
@@ -96,6 +127,8 @@ export async function render(job, edit0, voice, place) {
     if (r.code !== 0) throw new Error('joining failed: ' + r.err.slice(-300));
     fs.writeFileSync(ass, buildAss([...edit.text, ...credits(edit.shots)]));
   };
+  const flash = moveOffFlashes(edit.shots, await edgeCuts(edit.shots)); edit.shots = flash.shots;
+  if (flash.moved) job.log(`${flash.moved} shots moved off a flash of another picture`);
   job.log(`rendering ${edit.shots.length} shots, ${(edit.total / 60).toFixed(1)} min`);
   await join();
   job.log(`pieces ready after ${Math.round((Date.now() - t0) / 1000)} s`);

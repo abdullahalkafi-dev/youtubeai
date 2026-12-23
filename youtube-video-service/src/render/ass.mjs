@@ -75,7 +75,7 @@ export function buildAss(events) {
     } else if (ev.kind === 'chapter') dial(4, s, e, 'Chapter', `{\\fad(200,300)}${esc(ev.text.toUpperCase())}`);
     else if (ev.kind === 'credit') dial(4, s, e, 'Credit', esc(ev.text));
     else if (ev.kind === 'tag') dial(4, s, e, 'Tag', `{\\fad(150,200)\\move(-500,70,70,70,0,280)}${esc(ev.text.toUpperCase())}`);
-    else if (ev.kind === 'name') dial(4, s, e, 'Name', `{\\fad(200,200)}${esc(ev.text)}`);
+    else if (ev.kind === 'name') dial(4, s, e, 'Name', `{\\fad(200,200)${ev.top ? '\\an7\\pos(70,70)' : ''}}${esc(ev.text)}`);
     else if (ev.kind === 'fact') dial(4, s, e, 'Fact', `{\\fad(250,250)}{\\c&H00D7FF&\\fs50}${esc(ev.text.toUpperCase())}{\\c&HFFFFFF&\\fs42}${(ev.lines || []).map((l) => `\\N${esc(l)}`).join('')}`);
   }
   return HEAD + lines.join('\n') + '\n';

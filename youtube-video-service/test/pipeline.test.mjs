@@ -172,3 +172,11 @@ test('fix.json: the developer can swap a picture, drop a text, move captions, co
   assert.equal(r.choose.sound[0].words[0].w, 'Mondane,'); assert.equal(r.place.chapters[1], 'B'); assert.equal(place.slots[0].shot.file, 'a');
   assert.throws(() => applyFix({ slots: { t1: 'k8' } }, place, choose, cat), /needs/);
 });
+
+test('a flash of the picture next door is cut off', async () => {
+  const { moveOffFlashes } = await import('../src/steps/render.mjs');
+  const shots = [{ start: 0, end: 5, in: 1 }, { start: 5, end: 9, in: 20, sound: true }, { start: 9, end: 14, in: 3 }];
+  const r = moveOffFlashes(shots, [{ first: 0.06 }, { first: 0.36, last: 0.1 }, {}]);
+  assert.equal(r.moved, 2); assert.equal(r.shots[0].in, 1.1); assert.equal(r.shots[0].end, 5.4); assert.equal(r.shots[1].start, 5.4); assert.equal(r.shots[1].in, 20.4);
+  assert.equal(r.shots[1].end, 8.86); assert.equal(r.shots[2].start, 8.86); assert.equal(r.shots[2].in, 2.86);
+});

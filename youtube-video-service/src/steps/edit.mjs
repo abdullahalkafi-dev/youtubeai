@@ -51,7 +51,7 @@ export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = 
     sound.push({ n: it.n, file: c.file, in: c.in, at: it.start, seconds: +(it.end - it.start).toFixed(3) });
     const where = fix?.captions?.[it.n];
     if (where !== 'off') for (const r of captionRows(c.words, it.start)) text.push({ kind: 'caption', clip: it.n, ...(where === 'top' ? { top: true } : {}), text: star(r.text), start: r.start, end: Math.min(r.end, it.end) });
-    if (c.label) text.push({ kind: 'name', clip: it.n, text: c.label, start: it.start + 0.3, end: it.start + Math.min(EDIT.name, it.end - it.start) });
+    if (c.label) text.push({ kind: 'name', clip: it.n, ...(fix?.names?.[it.n] === 'top' ? { top: true } : {}), text: c.label, start: it.start + 0.3, end: it.start + Math.min(EDIT.name, it.end - it.start) });
   }
   shots.sort((a, b) => a.start - b.start);
   // the picture never has a hole: a shot lasts until the next one starts (the air around a clip belongs to the shot before it)
@@ -67,7 +67,7 @@ export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = 
   for (const s of sections.filter((x) => x.n > 1)) text.push({ kind: 'chapter', text: s.title, start: s.at + 0.05, end: cutAtClip(s.at + 0.05, s.at + EDIT.chapter) });
   for (const [i, o] of place.overlays.entries()) {
     const s = slotById.get(o.slot); if (!s) continue;
-    const from = s.start + 0.15; const len = o.kind === 'fact' ? EDIT.fact : o.kind === 'big' ? Math.max(1.8, s.end - s.start - 0.3) : EDIT.tag;
+    const from = s.start + 0.15; const len = o.kind === 'fact' ? EDIT.fact : o.kind === 'big' ? Math.max(1.8, s.end - s.start - 0.3) : Math.min(EDIT.tag, Math.max(1.8, s.end - s.start - 0.2)); // a tag names what is on screen: it leaves with its picture
     text.push({ kind: o.kind, id: o.id || `o${i + 1}`, text: o.title, lines: o.lines, start: from, end: cutAtClip(from, Math.min(total, from + len)) });
   }
   return { shots, text: cleanText(text, total), sound, sections, total, funnel: { shots: shots.length, sound: sound.length, seconds: Math.round(total), soundShare: +(sound.reduce((n, s) => n + s.seconds, 0) / total).toFixed(3) } };
