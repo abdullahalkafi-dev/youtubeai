@@ -105,7 +105,7 @@ export async function render(job, edit0, voice, place) {
     ...edit.text.filter((x) => ['tag', 'fact', 'big', 'chapter', 'jewel', 'name'].includes(x.kind)).map((x) => ({ at: x.start + Math.min(1.3, (x.end - x.start) * 0.6), what: `${x.kind}: ${x.text}${(x.lines || []).length ? ' / ' + x.lines.join(' / ') : ''}`, ref: x })),
     ...edit.sound.flatMap((s) => [0.3, 0.75].map((p) => ({ at: s.at + s.seconds * p, what: 'a real clip speaking, with captions', clip: s.n }))),
   ];
-  for (let round = 1; round <= 2 && marks.length; round++) {
+  for (let round = 1; round <= (process.env.AUDIT === 'manual' ? 0 : 2) && marks.length; round++) {
     const pdir = job.sub(`proof${round}`); job.progress(`checking ${marks.length} frames`);
     const shot = await pool(marks, 3, async (m, i) => { const f = path.join(pdir, `f${i + 1}.jpg`); await ff(['-ss', m.at.toFixed(3), '-copyts', '-i', video, '-vf', `ass='${ass}',scale=960:-2`, '-frames:v', '1', '-q:v', '4', f], 120_000); return fs.existsSync(f) ? { ...m, k: `f${i + 1}`, f } : null; });
     const have = shot.filter((x) => x?.f); const batches = []; for (let i = 0; i < have.length; i += 8) batches.push(have.slice(i, i + 8));

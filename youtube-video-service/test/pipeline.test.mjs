@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { numbersIn } from '../src/lib.mjs';
 import { sentences, checkSound } from '../src/steps/choose.mjs';
-import { sequence, layTimeline, alignUnits, wordError } from '../src/steps/voice.mjs';
+import { GAP, sequence, layTimeline, alignUnits, wordError } from '../src/steps/voice.mjs';
 import { makeSlots, fit, checkOverlays, wrapLine } from '../src/steps/place.mjs';
 import { splitShots, cropFor } from '../src/steps/look.mjs';
 import { buildEdit, captionRows, cleanText, star } from '../src/steps/edit.mjs';
@@ -59,7 +59,7 @@ test('the lead-in is spoken right before its clip and everything after moves', (
   assert.deepEqual(order, ['u1', 'lead1', 'clip', 'u2', 'u3']);
   const it = v.timeline.items.filter((i) => i.t !== 'section');
   for (let i = 1; i < it.length; i++) assert.ok(it[i].start >= it[i - 1].end);
-  assert.ok(it[1].start - it[0].end <= 0.75);
+  assert.ok(it[1].start - it[0].end <= GAP.max + 0.001);
 });
 
 test('picture slots cover all narration, no holes, sensible lengths', () => {
@@ -145,4 +145,30 @@ test('file names are readable; speaking clips keep their text', async () => {
   assert.equal(slug('SAUCE WALKA’S FEDERAL ARREST—STREET IMAGE, ONLYFANS AND THE PRICE OF CONTROL'), 'SAUCE-WALKAS-FEDERAL-ARREST-STREET-IMAGE-ONLYFANS-AND-THE-PRICE-OF');
   assert.equal(soundCrop({ top: 0.15, bottom: 0.1, left: 0, right: 0 }), null);
   assert.equal(soundCrop({ top: 0, bottom: 0.1, left: 0, right: 0 }).bottom, 0.1);
+});
+test('the narration breathes: sentences get room, words stay in time with the sound', async () => {
+  const { breathe, pauseAfter, blocks, BREATH } = await import('../src/steps/voice.mjs');
+  const rate = 1000; const w = ['He', 'did', 'the', 'whole', 'long', 'time.', 'Nobody', 'came.'].map((x, i) => ({ w: x, s: i * 0.3, e: i * 0.3 + 0.25 }));
+  assert.equal(pauseAfter(w, 5), BREATH.sentence); assert.equal(pauseAfter(w, 2), 0); assert.equal(pauseAfter(w, 7), 0);
+  const pcm = Buffer.alloc(2.4 * rate * 2, 1); const r = breathe(pcm, rate, w);
+  assert.ok(Math.abs(r.words[6].s - r.words[5].e - BREATH.sentence) < 0.01);
+  assert.ok(Math.abs((r.pcm.length - pcm.length) / 2 / rate - (BREATH.sentence - 0.05)) < 0.01);
+  assert.equal(blocks('One. Two? "Three."'), 'One.\n\nTwo?\n\n"Three."');
+});
+test('voice credits: counted from the job\'s own list; short lines in a row get a quick breath', async () => {
+  const { creditsUsed, pauseAfter, BREATH, estimateSeconds } = await import('../src/steps/voice.mjs'); const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'v-')), 'c.jsonl'); fs.writeFileSync(f, '{"stage":"voice","credits":900}\n{"stage":"plan","usd":1}\n{"stage":"voice","credits":100}\n');
+  assert.equal(creditsUsed(f), 1000); assert.equal(creditsUsed(f + 'x'), 0);
+  const w = 'That same bunk. That same door. You can walk outside whenever you want. Who pays?'.split(' ').map((x) => ({ w: x }));
+  assert.equal(pauseAfter(w, 2), BREATH.run); assert.equal(pauseAfter(w, 5), BREATH.land); assert.equal(pauseAfter(w, 12), BREATH.sentence);
+  assert.ok(estimateSeconds({ sections: [{ n: 1, title: 'a', items: [{ t: 'say', id: 'u1', text: 'One two three four five six seven eight nine ten.' }] }] }) > 3);
+});
+test('fix.json: the developer can swap a picture, drop a text, move captions, correct a word', async () => {
+  const { applyFix } = await import('../src/steps/edit.mjs');
+  const place = { slots: [{ id: 't1', start: 0, end: 4, in: 1, shot: { file: 'a' } }], overlays: [{ slot: 't1', title: 'x' }, { slot: 't1', title: 'y' }], chapters: { 1: 'A' } };
+  const choose = { sound: [{ label: 'X', words: [{ w: 'Mondain,' }] }] }; const cat = [{ k: 'k9', a: 2, len: 6, file: 'b' }, { k: 'k8', a: 0, len: 2, file: 'c' }];
+  const r = applyFix({ slots: { t1: 'k9@1' }, drop: ['o1'], words: { Mondain: 'Mondane' }, chapters: { 1: 'B' } }, place, choose, cat);
+  assert.equal(r.place.slots[0].shot.file, 'b'); assert.equal(r.place.slots[0].in, 3); assert.equal(r.place.overlays.length, 1); assert.equal(r.place.overlays[0].id, 'o2');
+  assert.equal(r.choose.sound[0].words[0].w, 'Mondane,'); assert.equal(r.place.chapters[1], 'B'); assert.equal(place.slots[0].shot.file, 'a');
+  assert.throws(() => applyFix({ slots: { t1: 'k8' } }, place, choose, cat), /needs/);
 });

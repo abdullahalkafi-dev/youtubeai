@@ -3,10 +3,10 @@
 // chosen for every slot together with the words spoken over it; a picture that does not fit is replaced and checked again.
 import fs from 'node:fs';
 import path from 'node:path';
-import { askJson, numbersIn, pool, sh, CapError } from '../lib.mjs';
+import { askJson, numbersIn, pool, sh, writeJson, CapError } from '../lib.mjs';
 import { libraryClips } from '../library.mjs';
 
-export const PLACE = { min: 2.5, target: 4, max: 6, reuseGap: 100, maxUses: 2, rounds: 3, pass: 6, batch: 10, perVideo: 12, share: { courthouse: 0.08, courtroom: 0.12 } };
+export const PLACE = { min: 2.6, target: 4.6, max: 6.8, reuseGap: 100, maxUses: 2, rounds: 3, pass: 6, batch: 10, perVideo: 12, share: { courthouse: 0.08, courtroom: 0.12 } };
 
 /** Cut every stretch of narration into slots at sentence, comma and unit ends. */
 export function makeSlots(timeline) {
@@ -135,11 +135,18 @@ export async function placeClips(job, parsed, plan, voice, choose) {
   const idx = new Map(slots.map((s, i) => [s.id, i]));
   // last way out: a library shot of the same kind of place as the pictures around it
   const anyMood = (s) => { const i = idx.get(s.id); const near = [i - 1, i + 1].map((j) => slots[j] && chosen.get(slots[j].id)).filter(Boolean).map((c) => byK.get(c.k).setting); const ks = cat.filter((x) => x.library).sort((x, y) => Number(near.includes(y.setting)) - Number(near.includes(x.setting)) || y.quality - x.quality).map((x) => x.k); return tryPut(s, ks) || tryPut(s, ks, true); };
+  const dir = job.sub('match'); const scores = new Map(); const kept = new Map();
   const want = new Map((raw.slots || []).map((s) => [s.t, s.shots])); const wish = new Map();
   for (const s of slots) tryPut(s, want.get(s.id));
 
+  writeJson(path.join(job.dir, 'catalog.json'), cat);
+  if (process.env.AUDIT === 'manual') { // no paid checks: every slot gets a picture, the developer looks at the strips and corrects them in fix.json
+    for (const s of slots) if (!chosen.has(s.id)) { anyMood(s); job.log(`no wished picture was free for ${s.id}: ${s.text}`); }
+    const sd = job.sub('strips'); await pool(slots.filter((s) => chosen.has(s.id)), 3, (s) => { const c = chosen.get(s.id); return strip(byK.get(c.k), c.in, s.end - s.start, path.join(sd, `${s.id}_${c.k}.jpg`)); });
+    return finish();
+  }
+
   // ask again for slots without a usable shot, look at every new choice, replace what does not fit
-  const dir = job.sub('match'); const scores = new Map(); const kept = new Map();
   for (let round = 1; round <= PLACE.rounds; round++) {
     const open = slots.filter((s) => !chosen.has(s.id));
     if (open.length) {
@@ -173,6 +180,9 @@ export async function placeClips(job, parsed, plan, voice, choose) {
     const b = kept.get(s.id); const now = scores.get(s.id);
     if (b && now && b.score > now.score) { take(s); const at = fit(byK.get(b.k), s, uses); if (at != null) { put(s, byK.get(b.k), at); scores.set(s.id, { k: b.k, score: b.score, why: 'best of the rounds' }); } else tryPut(s, [now.k], true) || anyMood(s); }
   }
+  return finish();
+
+  function finish() {
   const out = slots.map((s) => { const c = chosen.get(s.id); if (!c) return { ...s, shot: null }; const { k, ...shot } = byK.get(c.k); return { ...s, shot, in: c.in, score: scores.get(s.id)?.k === k ? scores.get(s.id).score : null, why: scores.get(s.id)?.why || '', spare: (want.get(s.id) || []).filter((x) => x !== k && byK.has(x)).map((x) => byK.get(x)).filter((x) => x.len >= s.end - s.start && !uses.get(x.key)?.length).slice(0, 2) }; });
   const missing = out.filter((s) => !s.shot);
   if (missing.length) throw new Error(`${missing.length} moments have no picture`);
@@ -184,6 +194,7 @@ export async function placeClips(job, parsed, plan, voice, choose) {
   job.log(`place: ${out.length} pictures, average fit ${avg}, ${weak} still weak, ${out.filter((s) => s.shot.library).length} from the library, ${overlays.length} overlays`);
   if (weak > out.length * 0.08) job.warn(`${weak} of ${out.length} pictures are weak: too little fitting footage`);
   return { slots: out, overlays, chapters, funnel: { slots: out.length, shots: cat.length, avgFit: avg, weak, library: out.filter((s) => s.shot.library).length } };
+  }
 }
 
 /** Break a card line at word ends (never cut a word); at most 2 rows. */

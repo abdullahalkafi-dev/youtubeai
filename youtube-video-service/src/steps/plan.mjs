@@ -32,6 +32,8 @@ Footage comes from our search engine ("Find Clips"). You write the searches ("ne
 - type "news": TV station news reports about an event. Ask like: "Give me the news reports on <event>. The latest first."
 - type "words": a person talking in their own words or a specific quote/testimony. Ask like: "Clips of <name> talking
   in their own words about <topic>: interviews, podcasts and statements." or "The clip where <who> says/testifies <what>."
+  It MUST name one public person; a search for people in general ("formerly incarcerated parents", "defense lawyers") finds nothing. For such
+  voices name a well-known one (a former prisoner with a podcast, a lawyer with a channel) or ask for a "news" report about families or prisoners.
 - type "broll": background footage of a PERSON (arrests, court arrivals, walking, performing, old footage). Ask like:
   "I need background footage of <name>. Clips of them in court, walking in, and anything from their life before.
   Short clean shots to play behind me."

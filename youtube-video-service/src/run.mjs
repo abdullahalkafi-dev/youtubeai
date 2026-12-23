@@ -3,13 +3,14 @@
 //   node src/run.mjs <jobId> --script-id <mongoId>            start from a Script-library entry (read-only)
 //   node src/run.mjs <jobId> [--until plan] [--redo voice]    resume; --redo deletes that step and later ones
 //     --footage "n1=fj-a,fj-b;n2=fj-c"   use finished Find Clips jobs for those needs (no new search for them)
+//     AUDIT=manual (env)                  no paid second checks: the developer looks and corrects in fix.json (steps/edit.mjs)
 //     --no-retry                          skip the second search round
 // Order (docs/auto-video/08): script, plan, footage, look, choose (clips with sound), voice, place, edit, render, qa, deliver.
 // Env: OPENAI_API_KEY (Sol, Whisper), ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID, MONGO_URI, CAP_USD (default 6, voice included),
 //      VOICE_PROVIDER (elevenlabs | piper), MUSIC_FILE (default /vs/work/music/bed.mp3, used when present).
 import fs from 'node:fs';
 import { Job, STEPS } from './job.mjs';
-import { CapError } from './lib.mjs';
+import { CapError, readJson } from './lib.mjs';
 import { parseScript } from './steps/script.mjs';
 import { makePlan } from './steps/plan.mjs';
 import { getFootage } from './steps/footage.mjs';
@@ -76,7 +77,7 @@ try {
   const { placeClips } = await import('./steps/place.mjs');
   const place = await step('place', () => placeClips(job, parsed, plan, voice, choose));
   const { buildEdit } = await import('./steps/edit.mjs');
-  const edit = await step('edit', async () => buildEdit(parsed, voice, choose, place));
+  const edit = await step('edit', async () => buildEdit(parsed, voice, choose, place, readJson(job.file('fix')), readJson(job.file('catalog'), [])));
   const { render } = await import('./steps/render.mjs');
   const meta = await step('render', () => render(job, edit, voice, place));
   const { qa } = await import('./steps/qa.mjs');

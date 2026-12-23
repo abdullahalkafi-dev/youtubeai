@@ -4,9 +4,12 @@
 // a second, independent check throws out weak, unclear or risky picks.
 import fs from 'node:fs';
 import path from 'node:path';
+import { estimateSeconds } from './voice.mjs';
 import { askJson, transcribe, numbersIn, sh, pool, CFG, CapError } from '../lib.mjs';
 
-export const SOUND = { share: 0.24, maxShare: 0.33, min: 4, max: 24, maxClips: 44, before: 7, after: 14, maxTotal: 9 * 60, bridgeWords: 18, perVideo: 2 };
+// AUDIT=manual: the developer reads the choice instead of a second paid check
+const MANUAL = process.env.AUDIT === 'manual';
+export const SOUND = { share: 0.24, maxShare: 0.33, min: 4, max: 24, maxClips: 44, before: 7, after: 14, maxTotal: 10 * 60, bridgeWords: 18, perVideo: 2 };
 
 /** Join Whisper words into sentences, using the punctuation of the full text. A pause over 0.9 s also ends a sentence. */
 export function sentences(tr) {
@@ -68,8 +71,8 @@ Lead-in ("lead"): one line the host says right before the clip, at most ${SOUND.
   on the case", "a man who lived it"). No new claims, no numbers, nothing about the host's own life.
 "react" is optional and usually empty: at most 12 words the host says right after the clip, only when the next unit would feel abrupt.
 "label": the name label on screen for the speaker, "" when not certain (e.g. "Fredo Bang" or "News report").
-Risk rule: people in these stories may have open cases. Do NOT choose a clip where a person with a pending case appears to admit or
-brag about a crime, a clip accusing a named person of something not charged, or anything about minors or sexual content. Set "risk" to "none", "low" or
+Interviews where the main people talk are the most valuable clips: use them whenever they fit, also when the talk is about the case, the streets or the music.
+The only clips to leave out: a person with a pending case clearly admits the very crime they are charged with, or the clip is about sex with minors. Set "risk" to "none", "low" or
 "high"; high ones are not used.
 "missing": only when good material is far short of the target: up to 2 more searches {"type":"words|news","ask":"..."} that would find real voices for this script.
 
@@ -77,8 +80,8 @@ Answer with JSON only: {"sound":[{"after":"u4","clip":"k3","from":2,"to":4,"lead
 
 const CRITIC = `You are a strict second editor. For each planned moment you get what the host says before, his lead-in, the exact words of the clip,
 and what he says after. Score 0-10 how good this moment is for the viewer: does the clip start and end on a complete thought, is it understandable, does it
-really fit this point of the story, is the lead-in true for this clip? 7 = good, 5 = weak, below 5 = remove. "risk" high when a person with an open case
-appears to admit a crime, when a named person is accused beyond the charges, or it involves minors or sexual content.
+really fit this point of the story, is the lead-in true for this clip? 7 = good, 5 = weak, below 5 = remove. "risk" high only when a person with an open case
+clearly admits the very crime they are charged with, or the clip is about sex with minors.
 A moment that mostly repeats the facts of an earlier moment scores below 5.
 "fix": single words the captions got wrong, only when the script, the title or a well-known name makes the right spelling certain (one spelling per name in all moments).
 If only the lead-in is wrong, give a corrected "lead" (at most ${SOUND.bridgeWords} words, no new facts). JSON only:
@@ -121,7 +124,7 @@ export function checkSound(units, cat, raw, narration) {
 
 export async function chooseSound(job, parsed, plan, pools, looks, { last = false } = {}) {
   const units = parsed.sections.flatMap((s) => s.items.filter((i) => i.t === 'say').map((i) => ({ id: i.id, text: i.text, jewel: i.jewel, section: s.n })));
-  const narration = parsed.stats.estSeconds;
+  const narration = estimateSeconds(parsed);
   const all = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()]
     .filter((c) => ['words', 'news'].includes(c.needType) && looks[c.key] && looks[c.key].quality >= 4 && c.who !== 'commentator' && c.who !== 'song')
     .sort((a, b) => Number(b.strong) - Number(a.strong)).slice(0, SOUND.maxClips);
@@ -143,7 +146,7 @@ export async function chooseSound(job, parsed, plan, pools, looks, { last = fals
   const first = checkSound(units, cat, raw, narration);
   for (const f of first.fixes) job.log('choose fix:', f);
   let sound = first.sound;
-  if (sound.length) {
+  if (sound.length && !MANUAL) {
     const idx = new Map(units.map((u, i) => [u.id, i]));
     const ans = await askJson(job.L, { stage: 'critic', system: CRITIC, effort: 'medium', maxTokens: 12000, user: sound.map((s, i) => `MOMENT ${i + 1}\nHOST BEFORE: ${units[idx.get(s.after)].text}\nLEAD-IN: ${s.lead || '(none)'}\nCLIP (${s.seconds.toFixed(0)}s, "${s.title}" by ${s.channel}, label "${s.label}"): ${s.text}\nHOST AFTER: ${s.react ? s.react + ' ' : ''}${units[idx.get(s.after) + 1]?.text || '(end)'}`).join('\n\n') });
     sound = sound.filter((s, i) => {

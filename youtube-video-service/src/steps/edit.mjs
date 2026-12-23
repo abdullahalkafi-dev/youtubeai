@@ -2,6 +2,23 @@
 // step made. Pure code, no paid calls. Nothing is guessed here: every picture was chosen and looked at in the place step.
 export const EDIT = { chapter: 2.6, tag: 3.6, fact: 6.5, name: 4.5 };
 
+/** The developer's own corrections (fix.json in the job folder), free to repeat:
+ *  { "slots": { "t5": "k31" or "k31@2.4" }, "drop": ["o2"], "captions": { "3": "top" | "off" }, "chapters": { "2": "..." }, "words": { "Mondain": "Mondane" }, "labels": { "1": "..." } } */
+export function applyFix(fix, place, choose, catalog = []) {
+  if (!fix) return { place, choose };
+  const byK = new Map(catalog.map((s) => [s.k, s])); const p = structuredClone(place), c = structuredClone(choose);
+  for (const s of p.slots) {
+    const v = fix.slots?.[s.id]; if (!v) continue; const [k, at] = String(v).split('@'); const shot = byK.get(k); if (!shot) throw new Error(`fix: no shot ${k}`);
+    const len = s.end - s.start; if (shot.len + 0.02 < len) throw new Error(`fix: ${k} is ${shot.len} s, ${s.id} needs ${len.toFixed(2)} s`);
+    const { k: _, ...rest } = shot; s.shot = rest; s.in = +(shot.a + Math.min(shot.len - len, at === undefined ? 0.2 : Number(at))).toFixed(3); s.spare = [];
+  }
+  Object.assign(p.chapters, fix.chapters || {});
+  for (const [n, t] of Object.entries(fix.labels || {})) c.sound[n - 1].label = t;
+  for (const s of c.sound) for (const w of s.words) for (const [a, b] of Object.entries(fix.words || {})) if (w.w.replace(/[^\p{L}'’-]/gu, '') === a) w.w = w.w.replace(a, b);
+  p.overlays = p.overlays.map((o, i) => ({ ...o, id: `o${i + 1}` })).filter((o) => !(fix.drop || []).includes(o.id));
+  return { place: p, choose: c };
+}
+
 /** Caption rows from real word times: at most 7 words or 38 characters, broken at sentence ends. */
 export function captionRows(words, at) {
   const rows = []; let cur = [];
@@ -22,7 +39,8 @@ export const star = (t) => String(t).replace(SWEAR, (m) => m[0] + '*'.repeat(Mat
 /** A clip that speaks keeps its whole picture unless the cut is small: a big cut at top or bottom also cuts the sides, and with them the station's text. */
 export const soundCrop = (c) => (!c ? null : (c.top || 0) + (c.bottom || 0) <= 0.12 ? c : c.left || c.right ? { ...c, top: 0, bottom: 0 } : null);
 
-export function buildEdit(parsed, voice, choose, place) {
+export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = []) {
+  const { place, choose } = applyFix(fix, place0, choose0, catalog);
   const items = voice.timeline.items; const total = voice.timeline.total;
   const shots = [], text = [], sound = [];
   const slotById = new Map(place.slots.map((s) => [s.id, s]));
@@ -31,7 +49,8 @@ export function buildEdit(parsed, voice, choose, place) {
     const c = choose.sound[it.n - 1]; const look = choose.looks[c.key];
     shots.push({ start: it.start, end: it.end, file: c.file, in: c.in, crop: soundCrop(look?.crop), channel: c.channel, videoId: c.videoId, title: c.title, sound: true, clip: it.n });
     sound.push({ n: it.n, file: c.file, in: c.in, at: it.start, seconds: +(it.end - it.start).toFixed(3) });
-    for (const r of captionRows(c.words, it.start)) text.push({ kind: 'caption', clip: it.n, text: star(r.text), start: r.start, end: Math.min(r.end, it.end) });
+    const where = fix?.captions?.[it.n];
+    if (where !== 'off') for (const r of captionRows(c.words, it.start)) text.push({ kind: 'caption', clip: it.n, ...(where === 'top' ? { top: true } : {}), text: star(r.text), start: r.start, end: Math.min(r.end, it.end) });
     if (c.label) text.push({ kind: 'name', clip: it.n, text: c.label, start: it.start + 0.3, end: it.start + Math.min(EDIT.name, it.end - it.start) });
   }
   shots.sort((a, b) => a.start - b.start);
@@ -49,7 +68,7 @@ export function buildEdit(parsed, voice, choose, place) {
   for (const [i, o] of place.overlays.entries()) {
     const s = slotById.get(o.slot); if (!s) continue;
     const from = s.start + 0.15; const len = o.kind === 'fact' ? EDIT.fact : o.kind === 'big' ? Math.max(1.8, s.end - s.start - 0.3) : EDIT.tag;
-    text.push({ kind: o.kind, id: `o${i + 1}`, text: o.title, lines: o.lines, start: from, end: cutAtClip(from, Math.min(total, from + len)) });
+    text.push({ kind: o.kind, id: o.id || `o${i + 1}`, text: o.title, lines: o.lines, start: from, end: cutAtClip(from, Math.min(total, from + len)) });
   }
   return { shots, text: cleanText(text, total), sound, sections, total, funnel: { shots: shots.length, sound: sound.length, seconds: Math.round(total), soundShare: +(sound.reduce((n, s) => n + s.seconds, 0) / total).toFixed(3) } };
 }
