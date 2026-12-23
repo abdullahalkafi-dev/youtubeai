@@ -26,7 +26,7 @@ export function audioArgs(narration, sounds, seconds, music, out) {
   });
   if (music) {
     const dip = sounds.map((s) => `clip(min((t-${(s.at - 0.7).toFixed(2)})/0.7\\,(${(s.at + s.seconds + 0.9).toFixed(2)}-t)/0.9)\\,0\\,1)`).join('+');
-    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-37:TP=-14:LRA=7,aresample=48000,volume='1-min(1\\,${dip || 0})':eval=frame,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, seconds - 2.5).toFixed(2)}:d=2.5[m]`);
+    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-37:TP=-9:LRA=7,aresample=48000,volume='1-min(1\\,${dip || 0})':eval=frame,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, seconds - 2.5).toFixed(2)}:d=2.5[m]`);
     mix.push('[m]');
   }
   f.push(`${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,alimiter=limit=0.95[a]`);
@@ -39,7 +39,7 @@ export function shotFilter(dur, { crop = null, size = { w: 1280, h: 720 }, still
   const w = size.w * (1 - c.left - c.right), h = size.h * (1 - c.top - c.bottom);
   const cut = c.top || c.bottom || c.left || c.right ? `crop=trunc(iw*${(1 - c.left - c.right).toFixed(3)}/2)*2:trunc(ih*${(1 - c.top - c.bottom).toFixed(3)}/2)*2:trunc(iw*${c.left}/2)*2:trunc(ih*${c.top}/2)*2,` : '';
   // one quiet look over footage from many sources; clips that speak keep their own colours
-  const grade = sound ? '' : ',eq=contrast=1.05:saturation=0.9:brightness=-0.015,vignette=angle=PI/5.5';
+  const grade = sound ? '' : ',eq=contrast=1.04:saturation=0.93,vignette=angle=PI/9';
   const end = `${grade},setsar=1,fps=${FPS},tpad=stop_mode=clone:stop_duration=2,format=yuv420p`;
   if (w / h < 1.5) return `${cut}split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.18,scale=1920:1080[bg];[b]scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${end}`;
   const fill = `${cut}scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080`;
@@ -63,7 +63,7 @@ export function framePlan(shots, total) {
 async function makePieces(job, shots, dir) {
   let done = 0;
   const res = await pool(shots, 2, async (s, i) => {
-    const out = path.join(dir, `p-${sha1(JSON.stringify([s.file, s.in, s.frames, s.crop || null, !!s.sound, 'v2']))}.mp4`);
+    const out = path.join(dir, `p-${sha1(JSON.stringify([s.file, s.in, s.frames, s.crop || null, !!s.sound, 'v3']))}.mp4`);
     if (!fs.existsSync(out)) {
       const dur = s.frames / FPS;
       const fz = s.sound ? null : await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-nostats', '-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.file, '-an', '-vf', `scale=240:-2,freezedetect=n=0.002:d=${Math.max(0.8, dur * 0.7).toFixed(2)}`, '-f', 'null', '-'], { timeoutMs: 120_000 });
@@ -116,6 +116,7 @@ export async function render(job, edit0, voice, place) {
       job.log(`proof ${round}: at ${m.at.toFixed(1)} s ${x.problem} -> ${x.fix}`);
       const onShot = edit.shots.find((s) => s.start <= m.at && s.end > m.at);
       if (x.fix === 'drop_text' && m.ref && ['tag', 'fact', 'big', 'name'].includes(m.ref.kind)) edit.text = edit.text.filter((t) => !(t.kind === m.ref.kind && t.start === m.ref.start));
+      else if (x.fix === 'drop_text' && m.clip) edit.text = edit.text.filter((t) => !(t.clip === m.clip && t.kind === 'caption')); // the clip's own graphics leave no room: it is heard anyway
       else if (x.fix === 'caption_top' && m.clip) { edit.text = edit.text.map((t) => (t.clip === m.clip && t.kind === 'caption' ? { ...t, top: true } : t)); again.push(m); }
       else if (x.fix === 'swap_picture' && onShot?.slot) {
         const slot = place.slots.find((s) => s.id === onShot.slot); const sp = slot?.spare?.shift(); if (!sp) { fixes.push({ at: m.at, problem: x.problem, fixed: false }); continue; }

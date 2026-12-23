@@ -10,18 +10,19 @@ import { Job } from './job.mjs';
 import { footageClips, getFootage } from './steps/footage.mjs';
 import { lookClips } from './steps/look.mjs';
 
-export const LIB = { minQuality: 6, perVideo: 14 };
+// a building or a thing without a clear meaning (atrium, letters, flames) fits no line: it is not kept
+export const LIB = { minQuality: 6, perVideo: 14, vague: ['building', 'other', 'studio', 'stage'] };
 const dir = () => path.join(CFG.root, 'work', 'library');
 const indexFile = () => path.join(dir(), 'index.json');
 
 /** Library clips in the shape of search clips, with their look. */
 export function libraryClips() {
   const idx = readJson(indexFile(), { clips: [] });
-  return idx.clips.filter((c) => !c.off && fs.existsSync(path.join(dir(), c.file))).map((c) => ({ key: `lib/${c.id}`, job: 'library', file: path.join(dir(), c.file), seconds: c.seconds, channel: c.channel, videoId: c.videoId, title: c.title, strong: true, need: 'library', needType: 'visuals', text: '', look: { ...c.look, shots: [{ a: 0, b: c.seconds, ...c.look }] } }));
+  return idx.clips.filter((c) => !c.off && fitsLibrary(c.look) && fs.existsSync(path.join(dir(), c.file))).map((c) => ({ key: `lib/${c.id}`, job: 'library', file: path.join(dir(), c.file), seconds: c.seconds, channel: c.channel, videoId: c.videoId, title: c.title, strong: true, need: 'library', needType: 'visuals', text: '', look: { ...c.look, shots: [{ a: 0, b: c.seconds, ...c.look }] } }));
 }
 
 /** Good for the library: sharp, no readable text, nobody recognisable, no talking heads. */
-export const fitsLibrary = (look) => !!look && look.usable && look.quality >= LIB.minQuality && look.text !== 'large' && look.people !== 'identifiable' && !look.talking && !look.studio && (look.crop?.left || 0) + (look.crop?.right || 0) < 0.1;
+export const fitsLibrary = (look) => !!look && look.usable && look.quality >= LIB.minQuality && !LIB.vague.includes(look.setting) && look.text !== 'large' && look.people !== 'identifiable' && !look.talking && !look.studio && (look.crop?.left || 0) + (look.crop?.right || 0) < 0.1;
 
 export async function addToLibrary(job, clips, looks) {
   mkdir(dir());

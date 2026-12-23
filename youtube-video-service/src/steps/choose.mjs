@@ -17,6 +17,8 @@ export function sentences(tr) {
     let tok = w.w;
     for (let k = t; k < Math.min(tokens.length, t + 5); k++) if (norm(tokens[k]) === norm(w.w)) { tok = tokens[k]; t = k + 1; break; }
     if (!cur) cur = { words: [], s: w.s };
+    const before = cur.words[cur.words.length - 1];
+    if (/^S\b/.test(w.w) && before?.w === 'U') { before.w = 'U.S.'; before.e = w.e; continue; } // Whisper splits "U.S."
     cur.words.push({ w: tok, s: w.s, e: w.e });
     const gap = (tr.words[i + 1]?.s ?? 1e9) - w.e;
     if (/[.?!]["”’)]?$/.test(tok) || gap > 0.9) { out.push(cur); cur = null; }
@@ -77,8 +79,10 @@ const CRITIC = `You are a strict second editor. For each planned moment you get 
 and what he says after. Score 0-10 how good this moment is for the viewer: does the clip start and end on a complete thought, is it understandable, does it
 really fit this point of the story, is the lead-in true for this clip? 7 = good, 5 = weak, below 5 = remove. "risk" high when a person with an open case
 appears to admit a crime, when a named person is accused beyond the charges, or it involves minors or sexual content.
+A moment that mostly repeats the facts of an earlier moment scores below 5.
+"fix": single words the captions got wrong, only when the script, the title or a well-known name makes the right spelling certain (one spelling per name in all moments).
 If only the lead-in is wrong, give a corrected "lead" (at most ${SOUND.bridgeWords} words, no new facts). JSON only:
-{"moments":[{"id":1,"score":0,"risk":"none|low|high","lead":"","why":""}]}`;
+{"moments":[{"id":1,"score":0,"risk":"none|low|high","lead":"","fix":[{"from":"","to":""}],"why":""}]}`;
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 
@@ -146,6 +150,7 @@ export async function chooseSound(job, parsed, plan, pools, looks, { last = fals
       const m = (ans.moments || []).find((x) => Number(x.id) === i + 1); if (!m) return true;
       s.score = Number(m.score) || 0;
       if (m.lead && words(m.lead) <= SOUND.bridgeWords + 4 && !numbersIn(m.lead).some((n) => Number(n) > 2)) s.lead = String(m.lead).trim();
+      for (const f of Array.isArray(m.fix) ? m.fix : []) if (/^[\p{L}'’.-]{3,}$/u.test(f?.from || '') && /^[\p{L}'’.-]{3,}$/u.test(f?.to || '')) for (const w of s.words) if (w.w.replace(/[^\p{L}'’-]/gu, '') === f.from) w.w = w.w.replace(f.from, f.to);
       if (m.risk === 'high' || s.score < 6) { job.log(`critic removed the clip after ${s.after}: score ${s.score}, risk ${m.risk}: ${m.why}`); return false; }
       return true;
     });

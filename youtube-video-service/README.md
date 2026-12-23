@@ -1,34 +1,36 @@
 # Auto Video service
 
-A script in the client's format -> a finished faceless video: plan the visuals, make the voice, find footage (through
-the footage service), clean every clip, edit, render, check. Plan, decisions and session records are in the private
-docs folder `docs/auto-video/` (start with its README).
+A script in the client's format -> a finished faceless video in his own (cloned) voice, with real footage. Plans, decisions
+and session records are in the private docs folder `docs/auto-video/` (start with its README).
 
-## Status
-P0 (Dec 14 2026): steps `script` (parser), `plan` (Sol), `voice` (Piper stand-in) built and tested. Footage, clean,
-edit, review, render, qa, deliver come in P1/P2. No HTTP API and no website page yet: nothing is visible to the client.
+## Steps (each saves `<step>.json`; a re-run skips finished steps)
+| Step | File | What |
+|---|---|---|
+| script | `steps/script.mjs` | Parser for every script format in the library; bullet sheets are refused |
+| plan | `steps/plan.mjs` | What to see per line, and at most 7 footage searches |
+| footage | `steps/footage.mjs` | Runs the searches through the footage service; reuses earlier searches about the same people |
+| look | `steps/look.mjs` | Splits clips at hard cuts and describes every shot; shared cache `/vs/work/looks.json` |
+| choose | `steps/choose.mjs` | Clips that play with their own sound: whole sentences, lead-in line, second check, risky ones held back |
+| voice | `steps/voice.mjs` | ElevenLabs per section with word times, checked by listening; then the timeline |
+| place | `steps/place.mjs` | A picture for every 2.5-6 s of speech, each one checked against the words; tags, facts, big lines |
+| edit | `steps/edit.mjs` | The edit list: pictures, sound, captions, cards. Pure code |
+| render | `steps/render.mjs` | Frame-exact pieces, proof frames with repair, sound mix, final encode |
+| qa | `steps/qa.mjs` | Measures and listens to the finished file |
+| deliver | `steps/deliver.mjs` | `out/<title>.mp4`, `.srt`, `.txt` (chapters, sources). Never with the stand-in voice |
 
-## Layout
-| Path | What |
-|---|---|
-| `src/run.mjs` | Command line runner for one job (resumable) |
-| `src/job.mjs` | Job folder, steps, status, report |
-| `src/lib.mjs` | Config, shell, ledger with a hard cost cap, Sol JSON calls |
-| `src/steps/script.mjs` | Parser for every script format in the library (teleprompter, plain, packages, bullet sheets) |
-| `src/steps/plan.mjs` | Sol plans visuals per voice unit and the footage searches; code checks and repairs the answer |
-| `src/steps/voice.mjs` | Voice per unit (provider interface) and the voice timeline |
-| `voice/piper_batch.py` | Free stand-in voice (testing only) |
-| `test/` | Unit tests (`npm test`, no paid calls) |
+`library.mjs` keeps our own checked mood footage (`/vs/work/library`). `server.mjs` is the queue and the API of the page
+`/auto-video` (one video at a time). `voice/make_bed.py` makes the music bed (`/vs/work/music/bed.mp3`), `voice/piper_batch.py`
+is the free stand-in voice for tests.
 
 ## Run
 ```
 docker compose -f docker-compose.video.yml up -d --build
-docker exec youtubeai-video-video-1 node src/run.mjs <jobId> --script-id <scripts._id> [--until plan]
-docker exec youtubeai-video-video-1 sh -c 'node --test test/*.test.mjs'
+docker exec -d youtubeai-video-video-1 node src/run.mjs <jobId> --script-id <scripts._id> [--until plan] [--redo place]
+docker exec youtubeai-video-video-1 node src/library.mjs list
+npm test                                  # no paid calls
 ```
-Job files: `/opt/video-service/runs/<jobId>/` (request, script.txt, status, events.log, calls.jsonl, one JSON per step,
-audio/, report). Every paid call is in `calls.jsonl` with its cost. `CAP_USD` (default 7) stops a job at the cap.
+Job files: `/opt/video-service/runs/<jobId>/`. `events.log` reads like a diary, `calls.jsonl` has every paid call with its cost,
+`report.json` the warnings. `CAP_USD` (default 6, voice included) stops a job at the cap.
 
-## Switches (env, `youtube-video-service/.env.prod` on the server only)
-`OPENAI_API_KEY`, `VIDEO_MODEL` (gpt-6.1-sol), `MONGO_URI`, `CAP_USD`, `VOICE_PROVIDER` (piper now, elevenlabs later),
-`FOOTAGE_URL`, `FOOTAGE_INTERNAL_KEY`.
+## Switches
+Names in `.env.prod.example`; values only in `.env.prod` on the server. `VIDEO_ENABLED=false` stops the queue.

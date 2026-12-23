@@ -19,6 +19,9 @@ export function captionRows(words, at) {
 const SWEAR = /\b(shit|fuck|bitch|nigg|motherfuck|pussy|dick|hoe)(\w*)/gi;
 export const star = (t) => String(t).replace(SWEAR, (m) => m[0] + '*'.repeat(Math.max(2, m.length - 2)) + (m.length > 3 ? m[m.length - 1] : ''));
 
+/** A clip that speaks keeps its whole picture unless the cut is small: a big cut at top or bottom also cuts the sides, and with them the station's text. */
+export const soundCrop = (c) => (!c ? null : (c.top || 0) + (c.bottom || 0) <= 0.12 ? c : c.left || c.right ? { ...c, top: 0, bottom: 0 } : null);
+
 export function buildEdit(parsed, voice, choose, place) {
   const items = voice.timeline.items; const total = voice.timeline.total;
   const shots = [], text = [], sound = [];
@@ -26,7 +29,7 @@ export function buildEdit(parsed, voice, choose, place) {
   for (const s of place.slots) shots.push({ start: s.start, end: s.end, file: s.shot.file, in: s.in, crop: s.shot.crop, channel: s.shot.channel, videoId: s.shot.videoId, title: s.shot.title, slot: s.id });
   for (const it of items.filter((i) => i.t === 'clip')) {
     const c = choose.sound[it.n - 1]; const look = choose.looks[c.key];
-    shots.push({ start: it.start, end: it.end, file: c.file, in: c.in, crop: look?.crop || null, channel: c.channel, videoId: c.videoId, title: c.title, sound: true, clip: it.n });
+    shots.push({ start: it.start, end: it.end, file: c.file, in: c.in, crop: soundCrop(look?.crop), channel: c.channel, videoId: c.videoId, title: c.title, sound: true, clip: it.n });
     sound.push({ n: it.n, file: c.file, in: c.in, at: it.start, seconds: +(it.end - it.start).toFixed(3) });
     for (const r of captionRows(c.words, it.start)) text.push({ kind: 'caption', clip: it.n, text: star(r.text), start: r.start, end: Math.min(r.end, it.end) });
     if (c.label) text.push({ kind: 'name', clip: it.n, text: c.label, start: it.start + 0.3, end: it.start + Math.min(EDIT.name, it.end - it.start) });

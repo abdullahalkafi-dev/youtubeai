@@ -5,7 +5,7 @@ import { fmtT, rel } from '../lib.mjs';
 import { captionRows, star } from './edit.mjs';
 
 const stamp = (s) => { const ms = Math.round(s * 1000); const p = (x, l = 2) => String(x).padStart(l, '0'); return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`; };
-export const slug = (t) => String(t).normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 70) || 'video';
+export const slug = (t) => String(t).normalize('NFKD').replace(/[—–:\/]/g, ' ').replace(/[^\w\s-]/g, '').trim().replace(/[\s-]+/g, '-').slice(0, 71).replace(/-[^-]*$/, (t, i, all) => (all.length > 70 ? '' : t)) || 'video';
 
 export function srt(edit, voice) {
   const rows = [...voice.timeline.items.filter((i) => i.t === 'say').flatMap((i) => captionRows(i.words, 0)), ...edit.text.filter((t) => t.kind === 'caption')].sort((a, b) => a.start - b.start);

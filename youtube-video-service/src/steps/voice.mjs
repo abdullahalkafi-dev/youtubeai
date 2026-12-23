@@ -110,6 +110,8 @@ export function alignUnits(units, al) {
 }
 
 async function eleven(job, seq, dir) {
+  // only names as a hint: Whisper treats script lines in the hint as already heard and leaves them out
+  const names = (job.load('plan')?.story?.people || []).map((p) => p.name).join(', ');
   const sections = [...new Set(seq.filter((x) => x.t === 'say').map((x) => x.section))];
   const units = new Map(); const files = {}; const checks = {};
   let done = 0;
@@ -123,7 +125,7 @@ async function eleven(job, seq, dir) {
       if (!al || al.text !== text) {
         const r = await readAloud(job, text);
         fs.writeFileSync(base + '.mp3', r.mp3); al = { text, chars: r.chars, starts: r.starts, ends: r.ends };
-        const heard = await transcribe(job.L, base + '.mp3', { stage: 'voice-check', prompt: `${job.request.title || ''}. ${text.slice(0, 300)}` });
+        const heard = await transcribe(job.L, base + '.mp3', { stage: 'voice-check', prompt: names });
         al.wer = wordError(text, heard.text); al.heard = heard.text; writeJson(base + '.json', al);
       }
       if (!best || al.wer < best.al.wer) best = { al, base };

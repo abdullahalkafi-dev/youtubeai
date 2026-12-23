@@ -126,3 +126,23 @@ test('filters, captions, jewels, names', () => {
   assert.ok(sameStory('a video with ynw Melly the rapper and Fredro Bang', ['YNW Melly'])); assert.ok(!sameStory('Give me clips of the Jacky Liang case', ['Guy Fisher']));
   assert.ok(sameStory("I'm going to do a video on sauce Walka", ['Sauce Walka'])); assert.ok(!sameStory('footage of Lil Durk', ['Fredo Bang']));
 });
+
+test('a picture never runs across a section change', async () => {
+  const { makeSlots } = await import('../src/steps/place.mjs');
+  const say = (id, section, at, n) => ({ t: 'say', id, section, start: at, end: at + n, words: Array.from({ length: n * 2 }, (_, i) => ({ w: i === n * 2 - 1 ? 'end.' : 'word', s: at + i / 2, e: at + i / 2 + 0.4 })) });
+  const slots = makeSlots({ items: [say('u1', 1, 0, 5), { t: 'section', n: 2, at: 6 }, say('u2', 2, 6, 5)], total: 12 });
+  assert.ok(slots.some((s) => s.end === 6) && slots.some((s) => s.start === 6));
+  for (let i = 1; i < slots.length; i++) assert.equal(slots[i].start, slots[i - 1].end);
+});
+test('Whisper\'s "U S" becomes "U.S." in the captions', async () => {
+  const { sentences } = await import('../src/steps/choose.mjs');
+  const w = ['Arrested', 'by', 'U', 'S', 'Marshals'].map((x, i) => ({ w: x, s: i, e: i + 0.5 }));
+  assert.equal(sentences({ text: 'Arrested by U.S. Marshals.', words: w })[0].text, 'Arrested by U.S. Marshals.');
+});
+test('file names are readable; speaking clips keep their text', async () => {
+  const { slug } = await import('../src/steps/deliver.mjs'); const { soundCrop } = await import('../src/steps/edit.mjs');
+  assert.equal(slug('FREDO BANG: THE IMMUNITY TRAP'), 'FREDO-BANG-THE-IMMUNITY-TRAP');
+  assert.equal(slug('SAUCE WALKA’S FEDERAL ARREST—STREET IMAGE, ONLYFANS AND THE PRICE OF CONTROL'), 'SAUCE-WALKAS-FEDERAL-ARREST-STREET-IMAGE-ONLYFANS-AND-THE-PRICE-OF');
+  assert.equal(soundCrop({ top: 0.15, bottom: 0.1, left: 0, right: 0 }), null);
+  assert.equal(soundCrop({ top: 0, bottom: 0.1, left: 0, right: 0 }).bottom, 0.1);
+});
