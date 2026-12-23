@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { estimateSeconds } from './voice.mjs';
-import { askJson, transcribe, numbersIn, sh, pool, CFG, CapError } from '../lib.mjs';
+import { askJson, transcribe, numbersIn, readJson, sh, pool, CFG, CapError } from '../lib.mjs';
 
 // AUDIT=manual: the developer reads the choice instead of a second paid check
 const MANUAL = process.env.AUDIT === 'manual';
@@ -44,7 +44,8 @@ async function hear(job, clip) {
   if (fs.existsSync(saved)) return JSON.parse(fs.readFileSync(saved, 'utf8'));
   const r = await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', w.from.toFixed(2), '-t', w.len.toFixed(2), '-i', w.file, '-vn', '-ac', '1', '-c:a', 'aac', f], { timeoutMs: 5 * 60_000 });
   if (r.code !== 0) return null;
-  const tr = await transcribe(job.L, f, { stage: 'hear', prompt: `${clip.title}. ${clip.speaker}` });
+  // no hint: with the title as a hint Whisper often writes the title down and drops what is really said
+  const tr = await transcribe(job.L, f, { stage: 'hear' });
   const out = { file: w.file, from: w.from, len: w.len, sentences: sentences(tr) };
   fs.writeFileSync(saved, JSON.stringify(out)); fs.rmSync(f, { force: true });
   return out;
@@ -67,7 +68,8 @@ Choose clips ("sound"):
 - Fewer is right when the material is weak. Never pad.
 Lead-in ("lead"): one line the host says right before the clip, at most ${SOUND.bridgeWords} words, plain spoken American English in his voice
 ("Listen to how the judge put it." / "Here's Fredo, in his own words."). It tells the viewer who is about to speak, or why to listen.
-- Only facts you can see in the clip data. Name the speaker ONLY if "speaker" or the title makes it certain; otherwise say what they are ("a reporter
+- Only facts you can see in the clip data. The title says who a video is ABOUT, not who talks: podcast hosts, lawyers and reporters talk about them. Name the speaker
+  ONLY when the picture description names that person, or the words make it certain; otherwise say what they are ("a reporter
   on the case", "a man who lived it"). No new claims, no numbers, nothing about the host's own life.
 "react" is optional and usually empty: at most 12 words the host says right after the clip, only when the next unit would feel abrupt.
 "label": the name label on screen for the speaker, "" when not certain (e.g. "Fredo Bang" or "News report").
@@ -107,7 +109,8 @@ export function checkSound(units, cat, raw, narration) {
     if (b.i === list.length && !/[.?!]["”’)]?$/.test(b.text)) { no('the last sentence is not complete in our copy'); continue; }
     const len = b.e - a.s;
     if (len < SOUND.min || len > SOUND.max) { no(`${len.toFixed(1)} s long`); continue; }
-    if (used.has(x.clip.key) || (perVideo[x.clip.videoId] || 0) >= SOUND.perVideo) { no('same clip or video again'); continue; }
+    const twice = raw.manual ? out.some((o) => o.key === x.clip.key && o.in < x.heard.from + b.e && o.out > x.heard.from + a.s) : used.has(x.clip.key) || (perVideo[x.clip.videoId] || 0) >= SOUND.perVideo;
+    if (twice) { no('same clip or video again'); continue; }
     if (out.length && at - out[out.length - 1].at < 2) { no('too close to the clip before'); continue; }
     if (total + len > budget) { no('over the share of clips with sound'); continue; }
     const text = list.slice(a.i - 1, b.i).map((y) => y.text).join(' ');
@@ -142,7 +145,9 @@ export async function chooseSound(job, parsed, plan, pools, looks, { last = fals
     for (const x of h.sentences) user.push(`   ${x.i}. (${(x.e - x.s).toFixed(1)}s) ${x.text}`);
   }
   const system = SYSTEM.replace('{TARGET}', String(target)).replace('{COUNT}', `${Math.max(3, Math.round(target / 15))} to ${Math.max(4, Math.round(target / 11))}`);
-  const raw = await askJson(job.L, { stage: 'choose', system, user: user.join('\n'), effort: 'high', maxTokens: 40000 });
+  // pick.json in the job folder = the developer's own choice: { "sound": [{ "after", "key", "from", "to", "lead", "label" }] }
+  const pick = readJson(job.file('pick')); const kOf = new Map(cat.map((x) => [x.clip.key, x.k]));
+  const raw = pick ? { manual: true, sound: pick.sound.map((s) => ({ ...s, clip: kOf.get(s.key) })) } : await askJson(job.L, { stage: 'choose', system, user: user.join('\n'), effort: 'high', maxTokens: 40000 });
   const first = checkSound(units, cat, raw, narration);
   for (const f of first.fixes) job.log('choose fix:', f);
   let sound = first.sound;
