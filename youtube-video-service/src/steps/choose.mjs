@@ -128,8 +128,11 @@ export function checkSound(units, cat, raw, narration) {
 export async function chooseSound(job, parsed, plan, pools, looks, { last = false } = {}) {
   const units = parsed.sections.flatMap((s) => s.items.filter((i) => i.t === 'say').map((i) => ({ id: i.id, text: i.text, jewel: i.jewel, section: s.n })));
   const narration = estimateSeconds(parsed);
+  // pick.json in the job folder = the developer's own choice: { "sound": [{ "after", "key", "from", "to", "lead", "label" }] }
+  const pick = readJson(job.file('pick')); const picked = new Set((pick?.sound || []).map((s) => s.key));
   const all = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()]
     .filter((c) => ['words', 'news'].includes(c.needType) && looks[c.key] && looks[c.key].quality >= 4 && c.who !== 'commentator' && c.who !== 'song')
+    .filter((c) => !picked.size || picked.has(c.key))
     .sort((a, b) => Number(b.strong) - Number(a.strong)).slice(0, SOUND.maxClips);
   job.progress(`listening to ${all.length} speaking clips`);
   const heard = await pool(all, 4, (c) => hear(job, c));
@@ -145,8 +148,7 @@ export async function chooseSound(job, parsed, plan, pools, looks, { last = fals
     for (const x of h.sentences) user.push(`   ${x.i}. (${(x.e - x.s).toFixed(1)}s) ${x.text}`);
   }
   const system = SYSTEM.replace('{TARGET}', String(target)).replace('{COUNT}', `${Math.max(3, Math.round(target / 15))} to ${Math.max(4, Math.round(target / 11))}`);
-  // pick.json in the job folder = the developer's own choice: { "sound": [{ "after", "key", "from", "to", "lead", "label" }] }
-  const pick = readJson(job.file('pick')); const kOf = new Map(cat.map((x) => [x.clip.key, x.k]));
+  const kOf = new Map(cat.map((x) => [x.clip.key, x.k]));
   const raw = pick ? { manual: true, sound: pick.sound.map((s) => ({ ...s, clip: kOf.get(s.key) })) } : await askJson(job.L, { stage: 'choose', system, user: user.join('\n'), effort: 'high', maxTokens: 40000 });
   const first = checkSound(units, cat, raw, narration);
   for (const f of first.fixes) job.log('choose fix:', f);
