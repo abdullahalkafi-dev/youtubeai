@@ -21,6 +21,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { ChatService } from './chat.service';
 import { DictationService } from './dictation.service';
+import { ArticleBriefService } from './article-brief.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ChannelOwnershipGuard } from '../common/guards/channel-ownership.guard';
 import { CreateThreadDto, SendMessageDto } from './dto/chat.dto';
@@ -48,6 +49,7 @@ export class ChatController {
     private readonly studio: StudioService,
     private readonly studioRouter: StudioRouter,
     private readonly dictation: DictationService,
+    private readonly articleBrief: ArticleBriefService,
   ) {}
 
   /** Replies being written right now, so the Stop button can reach one. */
@@ -85,6 +87,18 @@ export class ChatController {
   @Post('channels/:channelId/dictation/script')
   dictationFullScript(@Body() body: { bullets: string[]; title?: string }) {
     return this.dictation.fullScript(body?.bullets, body?.title);
+  }
+
+  // ---- Read my article: pasted news text -> short lines, then outside facts shown apart ----
+
+  @Post('channels/:channelId/dictation/brief')
+  articleBriefFromText(@Body() body: { articles: string[] }) {
+    return this.articleBrief.brief(body?.articles);
+  }
+
+  @Post('channels/:channelId/dictation/brief/extra')
+  articleBriefExtra(@Body() body: { brief: unknown }) {
+    return this.articleBrief.extra(body?.brief);
   }
 
   @Post('threads/:id/dictation')

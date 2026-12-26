@@ -16,7 +16,7 @@ import { useSpeechRecognition } from '@/lib/hooks/use-speech-recognition'
 import { useAudioVisualizer } from '@/lib/hooks/use-audio-visualizer'
 import { useTheme } from '@/lib/hooks/use-theme'
 import { getCategoryColor } from '@/lib/category-colors'
-import { Plus, Video, Lightbulb, Send, Image, Download, Menu, X, Grid3X3, Star, Mic, MicOff, Paperclip, Pencil, Check, Square, Sparkles, Loader2, Trash2, ChevronLeft, ChevronRight, Wand2, Maximize2, Minimize2, Sun, Moon, Monitor, Smartphone, User, UserX, MessageSquare, RefreshCw } from 'lucide-react'
+import { Plus, Video, Lightbulb, Send, Image, Download, Menu, X, Grid3X3, Star, Mic, MicOff, Paperclip, Pencil, Check, Square, Sparkles, Loader2, Trash2, ChevronLeft, ChevronRight, Wand2, Maximize2, Minimize2, Sun, Moon, Monitor, Smartphone, User, UserX, MessageSquare, RefreshCw, Newspaper } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -31,7 +31,7 @@ import { CategorySelector } from '@/components/chat/category-selector'
 import { VoiceWaveform } from '@/components/chat/voice-waveform'
 import { HostCutoutModal } from '@/components/chat/host-cutout-modal'
 import { ThumbnailTextEditor } from '@/components/chat/thumbnail-text-editor'
-import { DictateBulletsModal } from '@/components/dictation/dictate-bullets-modal'
+import { DictateBulletsModal, type DictateTab } from '@/components/dictation/dictate-bullets-modal'
 import type { ThreadCategory, ChatImage } from '@/types/chat'
 
 function PreStreamLoader({ category, initialElapsed = 0, statusNote }: { category?: ThreadCategory | string; initialElapsed?: number; statusNote?: string }) {
@@ -278,8 +278,34 @@ export default function ChatPage() {
   }
   const openDictate = () => {
     markDictateHintSeen()
+    setDictateTab('bullets')
     setIsDictateOpen(true)
   }
+  // The same window's second tab, "Read my article", with its own one-time hint.
+  const [dictateTab, setDictateTab] = useState<DictateTab>('bullets')
+  const [articleHintSeen, setArticleHintSeen] = useState(true)
+  useEffect(() => {
+    try {
+      setArticleHintSeen(window.localStorage.getItem('uma.articleHintSeen') === '1')
+    } catch {
+      setArticleHintSeen(false)
+    }
+  }, [])
+  const markArticleHintSeen = () => {
+    setArticleHintSeen(true)
+    try {
+      window.localStorage.setItem('uma.articleHintSeen', '1')
+    } catch {
+      /* the hint just shows again next time */
+    }
+  }
+  const openArticle = () => {
+    markArticleHintSeen()
+    setDictateTab('article')
+    setIsDictateOpen(true)
+  }
+  // A story sent for writing: it starts its own chat, then goes through the normal send.
+  const [queuedAsk, setQueuedAsk] = useState<string | null>(null)
   // Set only for a legacy reply that just streamed in this session (never on historical mount).
   const [freshAutoMessageId, setFreshAutoMessageId] = useState<string | null>(null)
   const [iteratingImage, setIteratingImage] = useState<{
@@ -873,6 +899,32 @@ export default function ChatPage() {
       }
     }
   }
+
+  const startArticleScript = (message: string) => {
+    setIsDictateOpen(false)
+    dispatch(enterDraftMode())
+    dispatch(setSelectedSkill(null))
+    setActiveScriptContext(null)
+    setSelectedFile(null)
+    setIteratingImage(null)
+    setInput(message)
+    setQueuedAsk(message)
+  }
+
+  useEffect(() => {
+    if (!queuedAsk || input !== queuedAsk || activeThreadId) return
+    setQueuedAsk(null)
+    void handleSend()
+  }, [queuedAsk, input, activeThreadId])
+
+  // "Write the script" pressed on the Scripts page.
+  useEffect(() => {
+    if (!channelId) return
+    const ask = window.sessionStorage.getItem('uma.articleAsk')
+    if (!ask) return
+    window.sessionStorage.removeItem('uma.articleAsk')
+    startArticleScript(ask)
+  }, [channelId])
 
   // Stop is the only thing that ends a reply early: leaving the chat lets the server finish it.
   const handleStopStreaming = () => {
@@ -1745,7 +1797,27 @@ export default function ChatPage() {
                     className="w-full bg-transparent border-0 px-1 py-0.5 text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-0 resize-none font-normal leading-relaxed min-h-[38px] max-h-[140px]"
                   />
 
-                  {!dictateHintSeen && !input.trim() && !sending && (
+                  {!articleHintSeen && !input.trim() && !sending && (
+                    <div className="flex items-center gap-2 rounded-lg bg-violet-50 dark:bg-violet-500/10 border border-violet-100 dark:border-violet-500/20 px-2.5 py-1.5 mb-1.5 text-xs text-violet-700 dark:text-violet-200">
+                      <Newspaper className="w-3.5 h-3.5 shrink-0" />
+                      <span className="flex-1 min-w-0">
+                        New: paste a news article and get the story in short points. It is in <b>Dictate bullets</b>, tab <b>Read my article</b>.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openArticle}
+                        disabled={!channelId}
+                        className="px-2 py-0.5 rounded-md bg-violet-600 text-white font-semibold hover:bg-violet-700 transition cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        Try it
+                      </button>
+                      <button type="button" onClick={markArticleHintSeen} className="p-0.5 rounded hover:bg-violet-100 dark:hover:bg-violet-500/20 cursor-pointer shrink-0" title="Hide this tip">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {articleHintSeen && !dictateHintSeen && !input.trim() && !sending && (
                     <div className="flex items-center gap-2 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 px-2.5 py-1.5 mb-1.5 text-xs text-indigo-700 dark:text-indigo-200">
                       <Mic className="w-3.5 h-3.5 shrink-0" />
                       <span className="flex-1 min-w-0">
@@ -1866,6 +1938,8 @@ export default function ChatPage() {
         channelId={channelId}
         mode="chat"
         onGenerateToChat={handleDictationToChat}
+        onWriteScript={startArticleScript}
+        startTab={dictateTab}
       />
     )}
 

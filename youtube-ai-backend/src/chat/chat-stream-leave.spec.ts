@@ -4,6 +4,7 @@ import * as http from 'http';
 import { ChatController } from './chat.controller';
 import { ChatService } from './chat.service';
 import { DictationService } from './dictation.service';
+import { ArticleBriefService } from './article-brief.service';
 import { StudioService } from './studio/studio.service';
 import { StudioRouter } from './studio/studio-router';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -38,6 +39,7 @@ describe('leaving a chat while the reply is being written', () => {
         { provide: StudioService, useValue: {} },
         { provide: StudioRouter, useValue: { useStudio: async () => false } },
         { provide: DictationService, useValue: {} },
+        { provide: ArticleBriefService, useValue: {} },
       ],
     })
       .overrideGuard(JwtAuthGuard)

@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState, useEffect, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import {
   FileText,
   Search,
@@ -27,6 +28,7 @@ import { FullscreenTeleprompter } from '@/components/scripts/teleprompter/fullsc
 import type { ScriptItem, ScriptStats } from '@/types/script'
 
 export default function ScriptsPage() {
+  const router = useRouter()
   const channelId = useAppSelector((state) => state.auth.activeChannelId) || ''
 
   const [scripts, setScripts] = useState<ScriptItem[]>([])
@@ -302,6 +304,10 @@ export default function ScriptsPage() {
           onClose={() => setShowDictateModal(false)}
           channelId={channelId}
           mode="library"
+          onWriteScript={(message) => {
+            window.sessionStorage.setItem('uma.articleAsk', message)
+            router.push('/chat')
+          }}
           onScriptCreated={(newScript) => {
             setScripts((prev) => [newScript, ...prev])
             loadData()

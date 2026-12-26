@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import api from '@/lib/api'
 import { calculateTeleprompterStats } from '@/lib/teleprompter-parser'
 import type { ScriptItem } from '@/types/script'
+import { ArticleBriefPanel } from './article-brief-panel'
 
 const MAX_RECORD_SECONDS = 300
 const DRAFT_KEY = (channelId: string) => `uma-dictation-bullets:${channelId}`
@@ -50,11 +51,18 @@ interface DictateBulletsModalProps {
   onGenerateToChat?: (bullets: string[]) => Promise<void>
   /** Library mode: a script was saved. */
   onScriptCreated?: (script: ScriptItem) => void
+  /** "Read my article" tab: write the script for the story in the chat. */
+  onWriteScript: (message: string) => void
+  /** Which tab to open on. */
+  startTab?: DictateTab
 }
+
+export type DictateTab = 'bullets' | 'article'
 
 type Recording = 'idle' | 'recording' | 'transcribing'
 
-export function DictateBulletsModal({ isOpen, onClose, channelId, mode, onGenerateToChat, onScriptCreated }: DictateBulletsModalProps) {
+export function DictateBulletsModal({ isOpen, onClose, channelId, mode, onGenerateToChat, onScriptCreated, onWriteScript, startTab = 'bullets' }: DictateBulletsModalProps) {
+  const [tab, setTab] = useState<DictateTab>(startTab)
   const [bullets, setBullets] = useState<string[]>([])
   const [recording, setRecording] = useState<Recording>('idle')
   const [seconds, setSeconds] = useState(0)
@@ -86,7 +94,8 @@ export function DictateBulletsModal({ isOpen, onClose, channelId, mode, onGenera
     setFullScript(null)
     setScriptError(null)
     setSaved({})
-  }, [isOpen, channelId])
+    setTab(startTab)
+  }, [isOpen, channelId, startTab])
 
   // The list is stored as he goes.
   useEffect(() => {
@@ -271,10 +280,12 @@ export function DictateBulletsModal({ isOpen, onClose, channelId, mode, onGenera
         <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-zinc-900 dark:text-white flex items-center gap-2">
-              <Mic className="w-4 h-4 text-indigo-500" /> Dictate my bullets
+              <Mic className="w-4 h-4 text-indigo-500" /> {tab === 'article' ? 'Read my article' : 'Dictate my bullets'}
             </h2>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Talk one bullet at a time. Each one is written down and kept. Only spelling is fixed: your words and your way of talking stay yours.
+              {tab === 'article'
+                ? 'Paste a news article and get the story in short points: what happened, when, who, and what is not proven.'
+                : 'Talk one bullet at a time. Each one is written down and kept. Only spelling is fixed: your words and your way of talking stay yours.'}
             </p>
           </div>
           <button onClick={onClose} disabled={recording === 'recording'} className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded-lg disabled:opacity-40" aria-label="Close">
@@ -282,6 +293,23 @@ export function DictateBulletsModal({ isOpen, onClose, channelId, mode, onGenera
           </button>
         </div>
 
+        <div className="px-5 pt-3 flex gap-2">
+          {([['bullets', 'My bullets'], ['article', 'Read my article']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              disabled={recording !== 'idle'}
+              className={`px-3.5 py-2 rounded-lg text-sm font-semibold disabled:opacity-50 ${tab === key ? 'bg-indigo-600 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'article' ? (
+          <ArticleBriefPanel channelId={channelId} onWriteScript={onWriteScript} />
+        ) : (
+        <>
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* Record */}
           <div className="flex items-center gap-3">
@@ -375,6 +403,8 @@ export function DictateBulletsModal({ isOpen, onClose, channelId, mode, onGenera
             {generating ? (mode === 'chat' ? 'Writing (about a minute)...' : 'Working...') : 'Generate'}
           </button>
         </div>
+        </>
+        )}
       </div>
     </div>
   )

@@ -681,6 +681,40 @@ export class OpenAIService {
   }
 
   /**
+   * One web-search question, with every page the search returned, opened or cited, so a caller can
+   * refuse a fact whose link the model made up.
+   */
+  async searchWithUrls(params: { systemPrompt: string; userMessage: string }): Promise<{ content: string; urls: string[] }> {
+    const response: any = await retryWithBackoff(
+      () =>
+        this.client.responses.create({
+          model: this.trendsModel || this.model,
+          tools: [{ type: 'web_search' }],
+          include: ['web_search_call.action.sources'],
+          input: [
+            { type: 'message', role: 'system', content: [{ type: 'input_text', text: params.systemPrompt }] },
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: params.userMessage }] },
+          ],
+          max_output_tokens: 8000,
+        } as any),
+      { operationName: 'OpenAI Search With Urls' },
+    );
+
+    const urls = new Set<string>();
+    for (const item of response.output || []) {
+      if (item.type === 'web_search_call') {
+        if (item.action?.url) urls.add(item.action.url);
+        for (const s of item.action?.sources || []) if (s?.url) urls.add(s.url);
+      }
+      for (const part of item.content || []) {
+        for (const a of part.annotations || []) if (a?.url) urls.add(a.url);
+      }
+    }
+    this.logCachePerformance('search_with_urls', this.responsesUsage(response.usage));
+    return { content: response.output_text || '', urls: [...urls] };
+  }
+
+  /**
    * Streaming chat with web search. Yields text chunks + sources + usage.
    * Uses Responses API with stream: true for real-time web search results.
    */

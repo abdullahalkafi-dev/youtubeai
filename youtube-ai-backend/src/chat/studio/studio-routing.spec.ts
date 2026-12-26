@@ -13,6 +13,7 @@ describe('studio routing at legacy image entry points', () => {
     channel as any,
     router as any,
     {} as any,
+    {} as any,
   );
   beforeEach(() => jest.resetAllMocks());
   it('routes a mixed image-mode request through the coordinator unchanged', async () => {

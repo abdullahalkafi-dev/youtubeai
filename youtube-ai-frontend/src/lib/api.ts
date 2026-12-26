@@ -1,3 +1,4 @@
+import type { ArticleBrief, BriefExtra } from '@/types/article-brief'
 import type { Video, PaginatedVideos, VideoStats, VideoTimelineResponse } from '@/types/video'
 import type { Channel } from '@/types/channel'
 import type { SeoSuggestion } from '@/types/seo'
@@ -474,6 +475,16 @@ class ApiClient {
   /** The full spoken script built on his bullets. Takes about a minute. */
   async dictationFullScript(channelId: string, data: { bullets: string[]; title?: string }) {
     return this.post<{ title: string; fullScript: string }>(`/api/channels/${channelId}/dictation/script`, data)
+  }
+
+  /** "Read my article": pasted news text in, the story in short lines out. */
+  async articleBrief(channelId: string, articles: string[]) {
+    return this.post<{ brief: ArticleBrief }>(`/api/channels/${channelId}/dictation/brief`, { articles })
+  }
+
+  /** Outside facts for a brief, each with its source. Shown apart from the article. */
+  async articleBriefExtra(channelId: string, brief: ArticleBrief) {
+    return this.post<{ extra: BriefExtra }>(`/api/channels/${channelId}/dictation/brief/extra`, { brief })
   }
 
   /** Both cards saved into a chat as one exchange; the chat goes on from there. */
