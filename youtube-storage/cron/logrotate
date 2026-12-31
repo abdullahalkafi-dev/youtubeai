@@ -1,0 +1,7 @@
+/opt/r2-storage/log/*.log {
+  monthly
+  rotate 3
+  compress
+  missingok
+  notifempty
+}

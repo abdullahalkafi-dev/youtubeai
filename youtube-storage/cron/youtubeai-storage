@@ -1,0 +1,9 @@
+# Storage jobs (see docs/storage/README.md). Times are UTC.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# database backup, every day 08:15 UTC (3:15 AM New York)
+15 8 * * * root /opt/r2-storage/bin/db-backup.sh >> /opt/r2-storage/log/db-backup.log 2>&1
+# restore test, every Sunday 09:15 UTC
+15 9 * * 0 root /opt/r2-storage/bin/db-restore-test.sh >> /opt/r2-storage/log/db-restore-test.log 2>&1 || { . /opt/r2-storage/bin/common.sh; status db-restore-test failed "see log/db-restore-test.log"; }
+# new videos to storage, unused ones leave the server, every hour
+25 * * * * root /opt/r2-storage/bin/media-sync.sh >> /opt/r2-storage/log/media-sync.log 2>&1
