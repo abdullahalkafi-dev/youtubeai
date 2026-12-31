@@ -11,6 +11,7 @@ import { ReelSetting, ReelSettingDocument } from '../db/schemas/reel-misc.schema
 import { SourceVideo, SourceVideoDocument } from '../db/schemas/shared.readonly';
 import { MINING_VERSION } from '../prompts/mining.prompt';
 import { BUCKETS, StorageService } from '../storage/storage.service';
+import { ArchiveService } from '../storage/archive.service';
 import { QueueService } from '../queue/queue.service';
 import { OrchestratorService } from '../queue/orchestrator.service';
 import { freeDiskGb, jobDir, probeMedia, removeDir } from './media';
@@ -31,6 +32,7 @@ export class DownloaderService {
     @InjectModel(ReelSetting.name) private readonly settings: Model<ReelSettingDocument>,
     @InjectModel(SourceVideo.name) private readonly videos: Model<SourceVideoDocument>,
     private readonly storage: StorageService,
+    private readonly archive: ArchiveService,
     private readonly session: YouTubeSessionService,
     private readonly queues: QueueService,
     private readonly orchestrator: OrchestratorService,
@@ -56,6 +58,14 @@ export class DownloaderService {
       }
       if (src.kind === 'upload') return await this.prepareUpload(src);
 
+      if (freeDiskGb(this.cfg.REEL_WORK_DIR) < this.cfg.REEL_MIN_FREE_DISK_GB) {
+        this.logger.warn(`Low disk space; deferring download of ${youtubeId}`);
+        await this.queues.download(youtubeId, 10 * 60_000);
+        return 'deferred';
+      }
+      // The shared storage first: no YouTube login, no daily cap, seconds instead of minutes.
+      if (await this.fromStorage(src)) return 'done';
+
       const session = await this.session.state();
       if (session.status === 'needs_login') {
         await this.sources.updateOne({ youtubeId }, { $set: { stage: 'blocked', error: 'Waiting for YouTube reconnect' } });
@@ -63,11 +73,6 @@ export class DownloaderService {
         return 'blocked';
       }
 
-      if (freeDiskGb(this.cfg.REEL_WORK_DIR) < this.cfg.REEL_MIN_FREE_DISK_GB) {
-        this.logger.warn(`Low disk space; deferring download of ${youtubeId}`);
-        await this.queues.download(youtubeId, 10 * 60_000);
-        return 'deferred';
-      }
       if (!(await this.underDailyCap())) {
         this.logger.warn(`Daily download cap reached; deferring ${youtubeId} by 1h`);
         await this.queues.download(youtubeId, 60 * 60_000);
@@ -100,6 +105,27 @@ export class DownloaderService {
       throw err; // transient: Bull retries, final failure handled by the processor
     } finally {
       await this.sources.updateOne({ youtubeId }, { $set: { downloadLockAt: null } });
+    }
+  }
+
+  /** A video we already hold comes back from the shared storage. False = not there (or unreadable): the caller asks YouTube. */
+  private async fromStorage(src: ReelSourceDocument): Promise<boolean> {
+    const { youtubeId } = src;
+    if (!this.archive.enabled) return false;
+    const dir = jobDir(this.cfg.REEL_WORK_DIR, 'dl', youtubeId);
+    try {
+      const file = path.join(dir, 'source.mp4');
+      const started = Date.now();
+      if (!(await this.archive.fetch(youtubeId, file))) return false;
+      this.logger.log(`${youtubeId}: taken from our storage in ${Math.round((Date.now() - started) / 1000)}s, YouTube not needed`);
+      await this.ingest(youtubeId, file, dir, !!src.transcriptReady && src.minedVersion === MINING_VERSION);
+      await this.sources.updateOne({ youtubeId }, { $set: { archivedAt: new Date() } });
+      return true;
+    } catch (err) {
+      this.logger.warn(`${youtubeId}: the stored copy could not be used (${errMsg(err).slice(0, 200)}); asking YouTube`);
+      return false;
+    } finally {
+      removeDir(dir);
     }
   }
 

@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { ConfigModule } from './config/config.module';
 import { DbModule } from './db/db.module';
 import { StorageService } from './storage/storage.service';
+import { ArchiveService } from './storage/archive.service';
 import { AiService } from './ai/ai.service';
 import { QueueService } from './queue/queue.service';
 import { OrchestratorService } from './queue/orchestrator.service';
@@ -44,6 +45,7 @@ import { InstagramLaneService } from './publishing/instagram-lane.service';
 
 const providers = [
   StorageService,
+  ArchiveService,
   AiService,
   QueueService,
   OrchestratorService,

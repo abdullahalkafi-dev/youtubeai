@@ -6,9 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sh, sleep, mkdir, readJson, norm, CFG, REPLAY } from './lib.mjs';
 import { withSharedCookies } from './cookies.mjs';
+import { r2Fetch, sourceKey } from './r2.mjs';
 
 const LIMITS = { words: [20, 3], news: [8, 2], broll: [32, 6], visuals: [32, 6] }; // [clips, per video]
 const REFS = '/lab/fixtures/refs';
+
+/** Mark a cached video as used now: the hourly storage sync only frees videos nobody used for a day. */
+const used = (f) => { try { fs.utimesSync(f, new Date(), new Date()); } catch {} return f; };
 
 /**
  * The whole video (720p) in the shared cache. headSec + totalSec: a video over 2 hours is not downloaded whole, only its first
@@ -16,12 +20,16 @@ const REFS = '/lab/fixtures/refs';
  * already in the cache always wins.
  */
 export async function ensureVideo(job, videoId, { headSec = 0, totalSec = 0 } = {}) {
-  const vdir = mkdir(path.join(CFG.mediaCache, `v_${videoId}`)); const full = path.join(vdir, 'src.mp4'); const headF = path.join(vdir, 'head.mp4');
-  if (fs.existsSync(full)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return full; }
+  const vdir = mkdir(path.join(CFG.mediaCache, `v_${videoId}`)); const full = path.join(vdir, 'src.mp4'); const headF = path.join(vdir, 'head.mp4'); const hd = path.join(vdir, 'hd.mp4');
+  for (const f of [full, hd]) if (fs.existsSync(f)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return used(f); }
   const head = headSec > 0 && totalSec > 2 * 3600;
-  if (head && fs.existsSync(headF)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return headF; }
+  if (head && fs.existsSync(headF)) { job.L.add({ stage: 'download', kind: 'download', cacheHit: true }); return used(headF); }
   const src = head ? headF : full;
   if (REPLAY) { job.L.add({ stage: 'download', kind: 'download', replayMiss: true }); return null; }
+  // our own storage first: faster than YouTube and it never refuses. A whole copy also serves when only the head
+  // was asked; hd.mp4 is the copy the reel service stored
+  const t0 = Date.now();
+  for (const f of head ? [headF, full, hd] : [full, hd]) if (await r2Fetch(sourceKey(videoId, path.basename(f)), f)) { job.L.add({ stage: 'download', kind: 'download', fromStorage: true, seconds: (Date.now() - t0) / 1000 }); return f; }
   job.L.check('download');
   await sleep(4000 + Math.random() * 8000); // pacing, same as v1/v2
   const t = Date.now();

@@ -35,6 +35,11 @@ const EnvSchema = z.object({
   MINIO_USE_SSL: bool(false),
   MINIO_ACCESS_KEY: z.string().min(1),
   MINIO_SECRET_KEY: z.string().min(1),
+  /** Shared video storage (Cloudflare R2): the sound of a video we already hold is taken from there before YouTube is asked. Empty = off. */
+  R2_ENDPOINT: str(''),
+  R2_ACCESS_KEY_ID: str(''),
+  R2_SECRET_ACCESS_KEY: str(''),
+  R2_BUCKET_MEDIA: str(''),
 
   /** Same JWT secret as the main app and the reel service (the Podcast page uses the same login). */
   JWT_SECRET: z.string().min(1),

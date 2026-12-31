@@ -6,6 +6,16 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ---
 
+## 2026-12-31 New York: source videos come from our own storage before YouTube
+
+- **Why:** every service downloaded its own videos and deleted them later, so an older video had to come from YouTube again (login, blocks, daily cap). The server disk kept filling up.
+- **What:** one shared storage (Cloudflare R2, `youtube-storage/README.md`). Order for a source video: this server, then the storage, then YouTube. Coming from storage needs no YouTube login and does not count for the daily download cap.
+- **Leaving the server:** hourly clean-up copies new source videos to storage (`sources/youtube/v_<id>/hd.mp4`, up to 1080p, size checked, `reel_sources.archivedAt`). Over `REEL_SOURCE_CACHE_GB` the longest unused videos leave, but only when their copy is stored. The 5 most recently used always stay, and so does a video a waiting reel needs. If storage is down and the cache is 50% over the cap, videos leave anyway.
+- **Server setting:** `REEL_SOURCE_CACHE_GB` 40 -> 20, `R2_*` added to .env.prod.
+- **Code:** `storage/archive.service.ts`, `pipeline/source-cache.ts` (the rule, tested), `downloader.service.ts` `fromStorage`, `maintenance.service.ts` `archiveNew`.
+- **Check:** worker log "taken from our storage in Ns", "Stored a copy of"; `/opt/r2-storage/bin/status.sh`.
+- **Undo:** empty the `R2_*` lines in .env.prod and recreate reel-worker and reel-api: it works as before.
+
 ## 2026-12-19 11:30 New York: at most 1 commentary reel a day; `links:check` tool
 
 - **Why:** views audit (VIEWS-AUDIT.md): commentary reels (outside explainer, legal talk, a named person discussed from outside) got a median 0.74x of normal views; first-person stories 1.36x.

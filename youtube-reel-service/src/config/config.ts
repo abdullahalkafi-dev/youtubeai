@@ -95,6 +95,12 @@ const EnvSchema = z.object({
   REEL_MIN_FREE_DISK_GB: int(10),
   REEL_DOWNLOAD_DAILY_CAP: int(40),
   REEL_SOURCE_CACHE_GB: int(40),
+  // Shared video storage (Cloudflare R2, docs: youtube-storage/README.md). A source video is looked up there before YouTube is asked, and only
+  // leaves this server after its copy is stored. Empty = off (videos come from YouTube only).
+  R2_ENDPOINT: str(''),
+  R2_ACCESS_KEY_ID: str(''),
+  R2_SECRET_ACCESS_KEY: str(''),
+  R2_BUCKET_MEDIA: str(''),
   // Rendered reel videos of posts older than this many days are deleted (cover, captions and the record stay). 0 = keep everything.
   REEL_VIDEO_KEEP_DAYS: int(90),
   // Pace: pauses inside clips are cut, then the reel is sped up. chipmunk = pitch rises ("Mickey Mouse" voice).

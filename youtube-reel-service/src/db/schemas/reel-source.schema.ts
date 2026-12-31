@@ -53,6 +53,8 @@ export class ReelSource {
   @Prop({ default: 0 }) recoveries: number;
   @Prop() error?: string;
   @Prop() downloadedAt?: Date;
+  /** Its copy is in the shared storage (complete, size checked): the video may leave this server. */
+  @Prop() archivedAt?: Date;
   @Prop() lastUsedAt?: Date;
   @Prop() ytdlpVersion?: string;
 

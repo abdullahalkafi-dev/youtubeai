@@ -10,6 +10,7 @@ export const PODCAST_BUCKET = 'podcast-audio';
 export class StorageService implements OnModuleInit {
   private readonly logger = new Logger(StorageService.name);
   readonly client: Minio.Client;
+  private readonly shared: { client: Minio.Client; bucket: string } | null = null;
 
   constructor(@Inject(CONFIG) cfg: AppConfig) {
     this.client = new Minio.Client({
@@ -19,6 +20,10 @@ export class StorageService implements OnModuleInit {
       accessKey: cfg.MINIO_ACCESS_KEY,
       secretKey: cfg.MINIO_SECRET_KEY,
     });
+    if (cfg.R2_ENDPOINT && cfg.R2_ACCESS_KEY_ID && cfg.R2_SECRET_ACCESS_KEY && cfg.R2_BUCKET_MEDIA) {
+      const client = new Minio.Client({ endPoint: new URL(cfg.R2_ENDPOINT).hostname, useSSL: true, region: 'auto', pathStyle: true, accessKey: cfg.R2_ACCESS_KEY_ID, secretKey: cfg.R2_SECRET_ACCESS_KEY });
+      this.shared = { client, bucket: cfg.R2_BUCKET_MEDIA };
+    }
   }
 
   async onModuleInit() {
@@ -38,6 +43,21 @@ export class StorageService implements OnModuleInit {
     } catch {
       return null;
     }
+  }
+
+  /** A link to the full video in the storage every service shares (the best copy we hold), or null. */
+  async sharedVideo(youtubeId: string): Promise<string | null> {
+    if (!this.shared) return null;
+    for (const file of ['hd.mp4', 'src.mp4']) {
+      const key = `sources/youtube/v_${youtubeId}/${file}`;
+      try {
+        await this.shared.client.statObject(this.shared.bucket, key);
+        return await this.shared.client.presignedGetObject(this.shared.bucket, key, 6 * 3600);
+      } catch {
+        /* not there */
+      }
+    }
+    return null;
   }
 
   /** URL ffmpeg can read straight from MinIO (inside the docker network). */

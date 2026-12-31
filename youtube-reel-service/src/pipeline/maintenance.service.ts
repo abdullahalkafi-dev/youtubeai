@@ -17,10 +17,12 @@ import { ReelCampaign, ReelCampaignDocument, TERMINAL_CAMPAIGN_STATUSES } from '
 import { Reel, ReelDocument } from '../db/schemas/reel.schema';
 import { ReelSource, ReelSourceDocument } from '../db/schemas/reel-source.schema';
 import { BUCKETS, StorageService } from '../storage/storage.service';
+import { ArchiveService } from '../storage/archive.service';
 import { OrchestratorService } from '../queue/orchestrator.service';
 import { QueueService } from '../queue/queue.service';
 import { CampaignRunnerService } from './campaign-runner.service';
 import { removeDir } from './media';
+import { videosToEvict } from './source-cache';
 import { purgeOldReelVideos } from './reel-retention';
 import { MetricsService } from '../publishing/metrics.service';
 import { PublishService } from '../publishing/publish.service';
@@ -37,6 +39,7 @@ const MAX_SOURCE_RECOVERIES = 3;
 @Injectable()
 export class MaintenanceService {
   private readonly logger = new Logger(MaintenanceService.name);
+  private archiving = false;
 
   constructor(
     @Inject(CONFIG) private readonly cfg: AppConfig,
@@ -44,6 +47,7 @@ export class MaintenanceService {
     @InjectModel(Reel.name) private readonly reels: Model<ReelDocument>,
     @InjectModel(ReelSource.name) private readonly sources: Model<ReelSourceDocument>,
     private readonly storage: StorageService,
+    private readonly archive: ArchiveService,
     private readonly queues: QueueService,
     private readonly orchestrator: OrchestratorService,
     private readonly runner: CampaignRunnerService,
@@ -253,19 +257,38 @@ export class MaintenanceService {
     const capBytes = this.cfg.REEL_SOURCE_CACHE_GB * 1024 ** 3;
     await this.cleanupUploads();
     await this.cleanupOldReelVideos();
-    const present = await this.sources.find({ videoPresent: true, kind: { $ne: 'upload' } }).sort({ lastUsedAt: 1 }).select('youtubeId videoKey sizeBytes lastUsedAt').lean();
-    let total = present.reduce((n, s) => n + (s.sizeBytes ?? 0), 0);
-    if (total <= capBytes) return;
+    const present = await this.sources.find({ videoPresent: true, kind: { $ne: 'upload' } }).sort({ lastUsedAt: 1 }).select('youtubeId videoKey sizeBytes lastUsedAt archivedAt').lean();
+    void this.archiveNew(); // in the background: a big upload must not hold up the posting tasks in this queue
     const busy = new Set(
       (await this.reels.find({ status: { $in: ['queued', 'rendering'] } }).select('clips.youtubeId').lean()).flatMap((r) => r.clips.map((c) => c.youtubeId)),
     );
+    const leaving = new Set(videosToEvict(present, { capBytes, busy, storageOn: this.archive.enabled }));
     for (const s of present) {
-      if (total <= capBytes * 0.85) break;
-      if (busy.has(s.youtubeId) || !s.videoKey) continue;
+      if (!leaving.has(s.youtubeId) || !s.videoKey) continue;
       await this.storage.remove(BUCKETS.sources, s.videoKey);
       await this.sources.updateOne({ youtubeId: s.youtubeId }, { $set: { videoPresent: false } });
-      total -= s.sizeBytes ?? 0;
       this.logger.log(`Evicted cached source ${s.youtubeId} (${((s.sizeBytes ?? 0) / 1e6).toFixed(0)}MB)`);
+    }
+  }
+
+  /** Copy source videos that are not in the shared storage yet, longest unused first (they leave the server first). Never throws. */
+  private async archiveNew(max = 12) {
+    if (!this.archive.enabled || this.archiving) return;
+    this.archiving = true;
+    try {
+      const todo = await this.sources.find({ videoPresent: true, kind: { $ne: 'upload' }, archivedAt: null }).sort({ lastUsedAt: 1 }).limit(max).select('youtubeId videoKey').lean();
+      for (const s of todo) {
+        const stat = s.videoKey ? await this.storage.stat(BUCKETS.sources, s.videoKey) : null;
+        if (!stat) continue;
+        if (await this.archive.store(s.youtubeId, () => this.storage.getStream(BUCKETS.sources, s.videoKey!), stat.size)) {
+          await this.sources.updateOne({ youtubeId: s.youtubeId }, { $set: { archivedAt: new Date() } });
+          this.logger.log(`Stored a copy of ${s.youtubeId} (${(stat.size / 1e6).toFixed(0)}MB)`);
+        } else this.logger.warn(`The stored copy of ${s.youtubeId} is not complete; trying again next hour`);
+      }
+    } catch (err) {
+      this.logger.warn(`Storing source videos stopped: ${errMsg(err).slice(0, 200)}`);
+    } finally {
+      this.archiving = false;
     }
   }
 

@@ -85,17 +85,19 @@ export class AudioService {
     return { mp3Path, source, originalSec, durationSec, cuts, removedSec, trimSkipped };
   }
 
-  /** The reel service's cached video if it is there (audio copied straight out of MinIO), otherwise an audio-only yt-dlp download. */
+  /** The reel service's cached video if it is there, else our stored copy (audio copied straight out of either), otherwise an audio-only yt-dlp download. */
   private async acquire(youtubeId: string, dir: string): Promise<{ file: string; source: 'cache' | 'download' }> {
     const cached = await this.sources.findOne({ youtubeId, videoPresent: true }).select('videoKey').lean();
-    if (cached?.videoKey && (await this.storage.stat(REEL_SOURCES_BUCKET, cached.videoKey))) {
+    const onServer = !!cached?.videoKey && !!(await this.storage.stat(REEL_SOURCES_BUCKET, cached.videoKey));
+    const url = onServer ? await this.storage.presignedGet(REEL_SOURCES_BUCKET, cached!.videoKey!) : await this.storage.sharedVideo(youtubeId);
+    if (url) {
       try {
-        const url = await this.storage.presignedGet(REEL_SOURCES_BUCKET, cached.videoKey);
         const out = path.join(dir, 'source.mka');
         await run(this.cfg.FFMPEG_BIN, ['-hide_banner', '-nostats', '-y', '-i', url, '-vn', '-map', '0:a:0', '-c:a', 'copy', out], { timeoutMs: 30 * 60_000, lowPriority: true });
         return { file: out, source: 'cache' };
       } catch (err) {
         this.logger.warn(`${youtubeId}: reading the cached video failed (${(err as Error).message.slice(0, 200)}); downloading the audio instead`);
+        fs.rmSync(path.join(dir, 'source.mka'), { force: true }); // half a file must not be taken for the download
       }
     }
     return { file: await this.download(youtubeId, dir), source: 'download' };
