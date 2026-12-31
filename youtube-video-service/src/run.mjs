@@ -3,11 +3,14 @@
 //   node src/run.mjs <jobId> --script-id <mongoId>            start from a Script-library entry (read-only)
 //   node src/run.mjs <jobId> [--until plan] [--redo voice]    resume; --redo deletes that step and later ones
 //     --footage "n1=fj-a,fj-b;n2=fj-c"   use finished Find Clips jobs for those needs (no new search for them)
-//     AUDIT=manual (env)                  no paid second checks: the developer looks and corrects in fix.json (steps/edit.mjs)
+//     AUDIT=manual (env)                  no paid second checks: the run stops after place with sheets/; the developer looks,
+//                                         corrects in fix.json (steps/edit.mjs), creates the file "approved" and runs again
+//     SOUND_KEEP_VOICE=1 (env)            a new choice of clips keeps the recorded voice valid (steps/choose.mjs)
+//     FOOTAGE_MIN_FREE_GB (env)           no new search below this much free disk (default 15)
 //     --no-retry                          skip the second search round
 // Order (docs/auto-video/08): script, plan, footage, look, choose (clips with sound), voice, place, edit, render, qa, deliver.
 // Env: OPENAI_API_KEY (Sol, Whisper), ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID, MONGO_URI, CAP_USD (default 6, voice included),
-//      VOICE_PROVIDER (elevenlabs | piper), MUSIC_FILE (default /vs/work/music/bed.mp3, used when present).
+//      VOICE_PROVIDER (elevenlabs | piper), SOUND_DIR (default /vs/work: beats and effects from tools/make-sounds.mjs).
 import fs from 'node:fs';
 import { Job, STEPS } from './job.mjs';
 import { CapError, readJson } from './lib.mjs';
@@ -59,6 +62,8 @@ try {
   const footage = await step('footage', () => getFootage(job, plan.needs, plan.story, { given }));
   const { lookAt } = await import('./steps/look.mjs');
   const look = await step('look', () => lookAt(job, footage.pools));
+  try { const { keepClips } = await import('./clipstore.mjs'); const n = keepClips(Object.values(footage.pools).flat(), look.looks); if (n) job.log(`${n} new clips kept in our store`); }
+  catch (e) { job.warn('clips could not be stored: ' + e.message); }
   const { chooseSound } = await import('./steps/choose.mjs');
   const choose = await step('choose', async () => {
     let pools = footage.pools, looks = look.looks;
@@ -75,7 +80,14 @@ try {
   const { makeVoice } = await import('./steps/voice.mjs');
   const voice = await step('voice', () => makeVoice(job, parsed, choose.sound));
   const { placeClips } = await import('./steps/place.mjs');
-  const place = await step('place', () => placeClips(job, parsed, plan, voice, choose));
+  const place = await job.step('place', () => placeClips(job, parsed, plan, voice, choose));
+  const { awaitsEye, contactSheets } = await import('./steps/place.mjs');
+  if (awaitsEye(job.dir)) {
+    await contactSheets(job, place);
+    job.log(`stopped for the eye check: look at sheets/, correct in fix.json, then create the file "approved" in ${job.dir} and run again`);
+    throw new Stop('place');
+  }
+  if (until === 'place') throw new Stop();
   const { buildEdit } = await import('./steps/edit.mjs');
   const edit = await step('edit', async () => buildEdit(parsed, voice, choose, place, readJson(job.file('fix')), readJson(job.file('catalog'), [])));
   const { render } = await import('./steps/render.mjs');
@@ -87,7 +99,7 @@ try {
   job.finish();
   job.log('finished | cost', JSON.stringify(job.L.summary()));
 } catch (e) {
-  if (e instanceof Stop) { job.finish(); job.log(`stopped after ${until}`); process.exit(0); }
+  if (e instanceof Stop) { job.finish(); job.log(`stopped after ${e.message || until}`); process.exit(0); }
   job.status.stopped = e instanceof CapError ? 'cap' : 'error';
   job.log('STOPPED:', e.message);
   if (!(e instanceof CapError)) console.error(e.stack);

@@ -9,14 +9,23 @@ import { layWav } from '../render/wav.mjs';
 import { credits } from './edit.mjs';
 
 export const FPS = 30;
-const MUSIC = process.env.MUSIC_FILE || '/vs/work/music/bed.mp3';
+// Our own beats and effects (tools/make-sounds.mjs). MUSIC_FILE = one track for the whole video instead.
+const SOUNDS = process.env.SOUND_DIR || '/vs/work';
+export const SFX_DB = { hit: -9, whoosh: -17, riser: -18, door: -17 };
+// The bed's level under the voice, set by plain signal level (what is heard, deep bass included) and not by a loudness meter.
+// The compressor closes the holes inside a track, so music is there the whole way. TRIM = a track that carries more in the voice's range.
+const BED_DB = Number(process.env.MUSIC_DB || -16);
+const BED_TRIM = { '4-aftermath': -2 };
+const EVEN = 'acompressor=threshold=-32dB:ratio=4:attack=30:release=500';
+const XFADE = 1;
 const ff = (args, timeoutMs = 20 * 60_000) => sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', ...args], { timeoutMs });
 
 /** Narration (cleaned, compressed), each clip's own sound at the same loudness, and quiet music that fades out while a clip speaks. */
-export function audioArgs(narration, sounds, seconds, music, out) {
+export function audioArgs(narration, sounds, seconds, music, out, effects = []) {
   const args = ['-i', narration];
   for (const s of sounds) args.push('-ss', s.in.toFixed(3), '-t', s.seconds.toFixed(3), '-i', s.file);
   if (music) args.push('-stream_loop', '-1', '-i', music);
+  for (const e of effects) args.push('-i', e.file);
   const f = ['[0:a]highpass=f=70,acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120,loudnorm=I=-15:TP=-2:LRA=11,aresample=48000,aformat=channel_layouts=stereo[n]'];
   const mix = ['[n]'];
   sounds.forEach((s, i) => {
@@ -26,11 +35,73 @@ export function audioArgs(narration, sounds, seconds, music, out) {
   });
   if (music) {
     const dip = sounds.map((s) => `clip(min((t-${(s.at - 0.7).toFixed(2)})/0.7\\,(${(s.at + s.seconds + 0.9).toFixed(2)}-t)/0.9)\\,0\\,1)`).join('+');
-    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-37:TP=-9:LRA=7,aresample=48000,volume='1-min(1\\,${dip || 0})':eval=frame,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, seconds - 2.5).toFixed(2)}:d=2.5[m]`);
+    f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,volume='1-min(1\\,${dip || 0})':eval=frame,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, seconds - 2.5).toFixed(2)}:d=2.5[m]`);
     mix.push('[m]');
   }
+  effects.forEach((e, i) => {
+    const ms = Math.max(0, Math.round(e.at * 1000));
+    f.push(`[${sounds.length + (music ? 2 : 1) + i}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${e.db}dB,adelay=${ms}|${ms}[e${i}]`);
+    mix.push(`[e${i}]`);
+  });
   f.push(`${mix.join('')}amix=inputs=${mix.length}:duration=longest:normalize=0,alimiter=limit=0.95[a]`);
   return [...args, '-filter_complex', f.join(';'), '-map', '[a]', '-t', seconds.toFixed(3), '-ar', '48000', '-c:a', 'pcm_s16le', out];
+}
+
+/** Where the effects go: a hit to open, a whoosh into every new section, a rise into every jewel, a cell door the first time a
+ *  section says one. Times in seconds on the finished video. */
+export function sfxCues(timeline) {
+  const cues = [{ name: 'hit', at: 0 }];
+  for (const s of timeline.items.filter((i) => i.t === 'section').slice(1)) cues.push({ name: 'whoosh', at: s.at - 0.6 });
+  const doors = new Set(); let jewel = false;
+  for (const u of timeline.items.filter((i) => i.t === 'say')) {
+    if (u.jewel && !jewel) cues.push({ name: 'riser', at: u.start - 1.8 }, { name: 'hit', at: u.start });
+    jewel = !!u.jewel;
+    const w = (u.words || []).find((x) => /^(doors?|cells?|locked)\W*$/i.test(x.w));
+    if (w && !doors.has(u.section)) { doors.add(u.section); cues.push({ name: 'door', at: w.e }); }
+  }
+  return cues.map((c) => ({ ...c, at: +Math.max(0, c.at).toFixed(3) })).sort((a, b) => a.at - b.at);
+}
+
+/** Plain signal level of a 16-bit stereo wav, both channels mixed down, in dB under full scale. */
+export function wavLevel(buf) {
+  let at = 12;
+  while (at + 8 <= buf.length && buf.toString('ascii', at, at + 4) !== 'data') at += 8 + buf.readUInt32LE(at + 4) + (buf.readUInt32LE(at + 4) % 2);
+  const end = Math.min(buf.length, at + 8 + buf.readUInt32LE(at + 4));
+  let sum = 0, n = 0;
+  for (let i = at + 8; i + 4 <= end; i += 4) { const m = (buf.readInt16LE(i) + buf.readInt16LE(i + 2)) / 2; sum += m * m; n++; }
+  return n && sum ? 10 * Math.log10(sum / n / (32768 * 32768)) : null;
+}
+
+/** One track made even and set to the bed level, so every part of the video carries the same amount of music. */
+async function levelBed(file, out) {
+  let r = await ff(['-i', file, '-af', EVEN, '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', out]);
+  if (r.code !== 0) throw new Error('music level failed: ' + r.err.slice(-300));
+  const level = wavLevel(fs.readFileSync(out));
+  if (level === null) throw new Error('music file is silent: ' + file);
+  const gain = BED_DB + (BED_TRIM[path.parse(file).name] || 0) - level;
+  return { file: out, gain: +gain.toFixed(2) };
+}
+
+/** One music track for the whole video: the mood changes every two sections, one track crossing into the next. null = no music at all. */
+export async function musicTrack(timeline, total, out) {
+  const own = process.env.MUSIC_FILE;
+  const dir = path.join(SOUNDS, 'music');
+  const beds = own ? [own].filter((f) => fs.existsSync(f)) : fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.wav')).sort().map((f) => path.join(dir, f)) : [];
+  if (!beds.length) return null;
+  const starts = timeline.items.filter((i) => i.t === 'section').map((s) => s.at);
+  const parts = [];
+  starts.forEach((at, i) => { const bed = beds[Math.floor(i / 2) % beds.length]; const from = i ? at : 0; if (parts.at(-1)?.bed === bed) return; if (parts.length) parts.at(-1).to = from; parts.push({ bed, from, to: total }); });
+  if (!parts.length) parts.push({ bed: beds[0], from: 0, to: total });
+  const ready = new Map();
+  for (const bed of new Set(parts.map((p) => p.bed))) ready.set(bed, await levelBed(bed, `${out}.${ready.size}.wav`));
+  const args = parts.flatMap((p, i) => ['-stream_loop', '-1', '-t', (p.to - p.from + (i < parts.length - 1 ? XFADE : 0)).toFixed(3), '-i', ready.get(p.bed).file]);
+  const f = parts.map((p, i) => `[${i}:a]volume=${ready.get(p.bed).gain}dB[p${i}]`);
+  let last = '[p0]';
+  for (let i = 1; i < parts.length; i++) { f.push(`${last}[p${i}]acrossfade=d=${XFADE}:c1=qsin:c2=qsin[x${i}]`); last = `[x${i}]`; }
+  f.push(`${last}alimiter=limit=0.9:level=false[a]`);
+  const r = await ff([...args, '-filter_complex', f.join(';'), '-map', '[a]', '-c:a', 'pcm_s16le', out]);
+  if (r.code !== 0) throw new Error('music track failed: ' + r.err.slice(-300));
+  return out;
 }
 
 /** Filter for one shot. size = the source's {w,h}. A narrow picture sits on a blurred copy of itself instead of being cut apart. */
@@ -164,8 +235,13 @@ export async function render(job, edit0, voice, place) {
   // sound
   const narration = path.join(dir, 'voice.wav'), audio = path.join(dir, 'audio.wav');
   layWav(narration, voice.timeline.items.filter((i) => i.t === 'say').map((v) => ({ file: path.join(job.dir, voice.files[v.id]), at: v.start })), edit.total);
-  let r = await ff(audioArgs(narration, edit.sound, edit.total, fs.existsSync(MUSIC) ? MUSIC : null, audio));
+  const music = await musicTrack(voice.timeline, edit.total, path.join(dir, 'music.wav'));
+  const effects = sfxCues(voice.timeline).map((c) => ({ file: path.join(SOUNDS, 'sfx', `${c.name}.wav`), at: c.at, db: SFX_DB[c.name] })).filter((e) => fs.existsSync(e.file));
+  let r = await ff(audioArgs(narration, edit.sound, edit.total, music, audio, effects));
   if (r.code !== 0) throw new Error('audio mix failed: ' + r.err.slice(-400));
+
+  // the long encode can run on a faster machine: stop here and keep the joined picture, the mixed sound and the text
+  if (process.env.NO_ENCODE) { writeJson(path.join(dir, 'encode.json'), { total: edit.total, edit }); throw new Error('stopped before the final encode (NO_ENCODE)'); }
 
   // final: text on top, -14 LUFS, YouTube-friendly encode; long videos get the time they need
   job.progress('final encode'); const t1 = Date.now();
@@ -175,7 +251,7 @@ export async function render(job, edit0, voice, place) {
   fs.renameSync(final + '.tmp.mp4', final);
   // the pieces and working tracks are large and can be rebuilt: the server disk is small
   if (!process.env.KEEP_RENDER) for (const x of [pieces, video, audio, narration]) fs.rmSync(x, { recursive: true, force: true });
-  const meta = { file: rel(job.dir, final), seconds: edit.total, shots: edit.shots.length, renderSeconds: Math.round((Date.now() - t0) / 1000), encodeSeconds: Math.round((Date.now() - t1) / 1000), sizeMB: +(fs.statSync(final).size / 1e6).toFixed(1), music: fs.existsSync(MUSIC), fixes, edit };
+  const meta = { file: rel(job.dir, final), seconds: edit.total, shots: edit.shots.length, renderSeconds: Math.round((Date.now() - t0) / 1000), encodeSeconds: Math.round((Date.now() - t1) / 1000), sizeMB: +(fs.statSync(final).size / 1e6).toFixed(1), music: !!music, fixes, edit };
   job.log(`render: ${meta.seconds.toFixed(0)} s of video, ${meta.sizeMB} MB, took ${meta.renderSeconds} s (final encode ${meta.encodeSeconds} s), ${fixes.filter((f) => f.fixed).length} things repaired`);
   return { ...meta, funnel: { seconds: meta.seconds, repaired: fixes.filter((f) => f.fixed).length } };
 }

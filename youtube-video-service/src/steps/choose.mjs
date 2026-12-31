@@ -5,11 +5,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { estimateSeconds } from './voice.mjs';
-import { askJson, transcribe, numbersIn, readJson, sh, pool, CFG, CapError } from '../lib.mjs';
+import { sameStory } from './footage.mjs';
+import { isHost, hostClip, subjectsOf } from '../topics.mjs';
+import { askJson, transcribe, numbersIn, readJson, sh, sha1, pool, CFG, CapError } from '../lib.mjs';
+import { r2Link, r2Size, sourceKey } from '../r2.mjs';
 
 // AUDIT=manual: the developer reads the choice instead of a second paid check
 const MANUAL = process.env.AUDIT === 'manual';
-export const SOUND = { share: 0.24, maxShare: 0.33, min: 4, max: 24, maxClips: 44, before: 7, after: 14, maxTotal: 10 * 60, bridgeWords: 18, perVideo: 2 };
+export const SOUND = { share: Number(process.env.CLIP_SHARE || 0.24), maxShare: 0.33, min: 4, max: 24, maxClips: 44, before: 7, after: 14, bridgeWords: 18, perVideo: 2 };
 
 /** Join Whisper words into sentences, using the punctuation of the full text. A pause over 0.9 s also ends a sentence. */
 export function sentences(tr) {
@@ -32,13 +35,43 @@ export function sentences(tr) {
 
 /** The widest piece of video we can use around a clip: the cached source when it is still there, else the clip's own file. */
 export function sourceWindow(clip) {
-  const src = path.join(CFG.footageCache, `v_${clip.videoId}`, 'src.mp4');
-  if (clip.end > clip.start && fs.existsSync(src)) { const from = Math.max(0, clip.start - SOUND.before); return { file: src, from, len: clip.end - from + SOUND.after }; }
+  const src = ['src.mp4', 'hd.mp4'].map((f) => path.join(CFG.footageCache, `v_${clip.videoId}`, f)).find((f) => fs.existsSync(f));
+  if (clip.end > clip.start && src) { const from = Math.max(0, clip.start - SOUND.before); return { file: src, from, len: clip.end - from + SOUND.after }; }
   return { file: clip.file, from: 0, len: clip.seconds };
 }
 
+/** Cut one piece out of a file or a storage link into its own small file. True when it worked. */
+async function cutPiece(src, from, len, file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const r = await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', from.toFixed(3), '-t', len.toFixed(3), '-i', src, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-f', 'mp4', `${file}.part`], { timeoutMs: 5 * 60_000 });
+  if (r.code !== 0) { fs.rmSync(`${file}.part`, { force: true }); return false; }
+  fs.renameSync(`${file}.part`, file); return true;
+}
+
+/** Like sourceWindow, but when the full video already left the server, the piece is read out of our storage (no full download). */
+export async function storedWindow(clip) {
+  const w = sourceWindow(clip);
+  if (w.file !== clip.file || !(clip.end > clip.start) || !clip.videoId) return w;
+  let key = null; for (const f of ['src.mp4', 'hd.mp4']) if (!key && await r2Size(sourceKey(clip.videoId, f))) key = sourceKey(clip.videoId, f);
+  if (!key) return w;
+  const from = Math.max(0, clip.start - SOUND.before), len = clip.end - from + SOUND.after;
+  const file = path.join(CFG.root, 'work', 'windows', `${clip.videoId}_${Math.round(from * 10)}_${Math.round(len * 10)}.mp4`);
+  if (!fs.existsSync(file) && !await cutPiece(r2Link(key), from, len, file)) return w;
+  return { file, from: 0, len };
+}
+
+/** The chosen moments get their own small files in the job folder: full videos leave the server after a day, the video must still render later. */
+export async function ownSound(job, sound) {
+  for (const s of sound) {
+    if (s.file.startsWith(job.dir)) continue;
+    const from = Math.max(0, s.in - 2), file = path.join(job.dir, 'sound', `${sha1(`${s.file}#${s.in}`).slice(0, 12)}.mp4`);
+    if (!fs.existsSync(file) && !await cutPiece(s.file, from, s.out - from + 2, file)) { job.warn(`the sound clip after ${s.after} stays in ${s.file} (own copy failed)`); continue; }
+    Object.assign(s, { file, in: +(s.in - from).toFixed(3), out: +(s.out - from).toFixed(3) });
+  }
+}
+
 async function hear(job, clip) {
-  const w = sourceWindow(clip); const dir = job.sub('speech');
+  const w = await storedWindow(clip); const dir = job.sub('speech');
   const f = path.join(dir, clip.key.replace(/\W/g, '_') + '.m4a');
   const saved = f + '.json';
   if (fs.existsSync(saved)) return JSON.parse(fs.readFileSync(saved, 'utf8'));
@@ -59,6 +92,7 @@ You get the script as numbered units, and speaking clips with numbered sentences
 
 Choose clips ("sound"):
 - Total about {TARGET} seconds, spread over the whole video; the first one within the first 3 or 4 units. {COUNT} clips is about right.
+- Never a report about another holiday, date or event than the script talks about (a Thanksgiving report in a Christmas video is wrong).
 - 6 to 20 seconds each. Give the first and last sentence number: start where a thought starts and end where it ends. It must be
   understandable without anything else. Skip rambling, crosstalk, half sentences, ads, song lyrics.
 - Best: the main person's own words, a judge, lawyer, witness, officer or family member, a reporter stating the key fact, a former
@@ -73,6 +107,7 @@ Lead-in ("lead"): one line the host says right before the clip, at most ${SOUND.
   on the case", "a man who lived it"). No new claims, no numbers, nothing about the host's own life.
 "react" is optional and usually empty: at most 12 words the host says right after the clip, only when the next unit would feel abrupt.
 "label": the name label on screen for the speaker, "" when not certain (e.g. "Fredo Bang" or "News report").
+Clips marked THE MAIN PERSON THEMSELF come first: use every good one before any other voice.
 Interviews where the main people talk are the most valuable clips: use them whenever they fit, also when the talk is about the case, the streets or the music.
 The only clips to leave out: a person with a pending case clearly admits the very crime they are charged with, or the clip is about sex with minors. Set "risk" to "none", "low" or
 "high"; high ones are not used.
@@ -94,7 +129,7 @@ const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 /** Keep only choices that hold up in code: known ids, whole sentences, lengths, spacing, share, grounded lead-ins. */
 export function checkSound(units, cat, raw, narration) {
   const fixes = []; const order = new Map(units.map((u, i) => [u.id, i])); const byK = new Map(cat.map((x) => [x.k, x]));
-  const budget = Math.min((narration * SOUND.maxShare) / (1 - SOUND.maxShare), Math.max(40, SOUND.maxTotal - narration));
+  const budget = (narration * SOUND.maxShare) / (1 - SOUND.maxShare);
   const scriptNums = new Set(numbersIn(units.map((u) => u.text).join(' ')));
   const out = []; let total = 0; const used = new Set(); const perVideo = {};
   for (const s of [...(raw.sound || [])].sort((a, b) => (order.get(a.after) ?? 1e9) - (order.get(b.after) ?? 1e9))) {
@@ -125,26 +160,42 @@ export function checkSound(units, cat, raw, narration) {
   return { sound: out, seconds: total, fixes };
 }
 
+/** SOUND_KEEP_VOICE=1: the voice is already recorded. Moments chosen before stay exactly as they were; new ones get no
+ *  lead-in or reaction, so every recorded section still has the same text. */
+export function keepRecorded(units, before, now, budget = Infinity) {
+  const order = new Map(units.map((u, i) => [u.id, i]));
+  const out = before.filter((s) => order.has(s.after)).map((s) => ({ ...s, at: order.get(s.after) }));
+  let total = out.reduce((n, s) => n + s.seconds, 0);
+  for (const s of now) {
+    if (out.some((o) => Math.abs(o.at - s.at) < 2 || (o.key === s.key && o.in < s.out && o.out > s.in)) || total + s.seconds > budget) continue;
+    out.push({ ...s, lead: '', react: '' }); total += s.seconds;
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
 export async function chooseSound(job, parsed, plan, pools, looks, { last = false } = {}) {
   const units = parsed.sections.flatMap((s) => s.items.filter((i) => i.t === 'say').map((i) => ({ id: i.id, text: i.text, jewel: i.jewel, section: s.n })));
   const narration = estimateSeconds(parsed);
   // pick.json in the job folder = the developer's own choice: { "sound": [{ "after", "key", "from", "to", "lead", "label" }] }
   const pick = readJson(job.file('pick')); const picked = new Set((pick?.sound || []).map((s) => s.key));
+  const subjects = subjectsOf(plan.story?.people);
+  // the person the video is about, speaking for themself
+  const own = (c) => c.who === 'main' && subjects.some((p) => sameStory(`${c.title} ${c.speaker}`, [p]));
   const all = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()]
-    .filter((c) => ['words', 'news'].includes(c.needType) && looks[c.key] && looks[c.key].quality >= 4 && c.who !== 'commentator' && c.who !== 'song')
+    .filter((c) => ['words', 'news'].includes(c.needType) && looks[c.key] && looks[c.key].quality >= 4 && c.who !== 'commentator' && c.who !== 'song' && !hostClip(c, looks[c.key]))
     .filter((c) => !picked.size || picked.has(c.key))
-    .sort((a, b) => Number(b.strong) - Number(a.strong)).slice(0, SOUND.maxClips);
+    .sort((a, b) => Number(own(b)) - Number(own(a)) || Number(b.strong) - Number(a.strong)).slice(0, SOUND.maxClips);
   job.progress(`listening to ${all.length} speaking clips`);
   const heard = await pool(all, 4, (c) => hear(job, c));
   const capped = heard.find((h) => /cost cap/.test(h?.error || '')); if (capped) throw new CapError(capped.error);
   const cat = all.map((clip, i) => ({ k: `k${i + 1}`, clip, heard: heard[i] })).filter((x) => x.heard?.sentences?.length);
   if (!cat.length) { job.warn('no speaking clips at all: the video is narration only'); return { sound: [], missing: [], funnel: { sound: 0 } }; }
-  const target = Math.round(Math.min((narration * SOUND.share) / (1 - SOUND.share), SOUND.maxTotal - narration - 20));
+  const target = Math.round((narration * SOUND.share) / (1 - SOUND.share));
   const user = [`TITLE: ${parsed.title}`, `Narration is about ${narration} s.`, '', 'SCRIPT'];
   for (const s of parsed.sections) { user.push(`## ${s.n}. ${s.title}`); for (const u of units.filter((x) => x.section === s.n)) user.push(`${u.id}${u.jewel ? ' [JEWEL]' : ''}: ${u.text}`); }
   user.push('', 'SPEAKING CLIPS');
   for (const { k, clip: c, heard: h } of cat) {
-    user.push(`${k} | video: "${c.title}" by ${c.channel || '?'} | speaker (from the search, may be wrong): ${c.speaker || '?'} | kind: ${c.who || '?'} | picture: ${looks[c.key].shows} | note: ${c.note.slice(0, 160)}`);
+    user.push(`${k} | video: "${c.title}" by ${c.channel || '?'} | speaker (from the search, may be wrong): ${c.speaker || '?'} | kind: ${c.who || '?'}${own(c) ? ' | THE MAIN PERSON THEMSELF' : ''} | picture: ${looks[c.key].shows} | note: ${c.note.slice(0, 160)}`);
     for (const x of h.sentences) user.push(`   ${x.i}. (${(x.e - x.s).toFixed(1)}s) ${x.text}`);
   }
   const system = SYSTEM.replace('{TARGET}', String(target)).replace('{COUNT}', `${Math.max(3, Math.round(target / 15))} to ${Math.max(4, Math.round(target / 11))}`);
@@ -153,6 +204,7 @@ export async function chooseSound(job, parsed, plan, pools, looks, { last = fals
   const first = checkSound(units, cat, raw, narration);
   for (const f of first.fixes) job.log('choose fix:', f);
   let sound = first.sound;
+  const prev = process.env.SOUND_KEEP_VOICE === '1' && fs.existsSync(path.join(job.dir, 'audio')) ? readJson(job.file('choose')) || readJson(job.file('choose.prev')) : null;
   if (sound.length && !MANUAL) {
     const idx = new Map(units.map((u, i) => [u.id, i]));
     const ans = await askJson(job.L, { stage: 'critic', system: CRITIC, effort: 'medium', maxTokens: 12000, user: sound.map((s, i) => `MOMENT ${i + 1}\nHOST BEFORE: ${units[idx.get(s.after)].text}\nLEAD-IN: ${s.lead || '(none)'}\nCLIP (${s.seconds.toFixed(0)}s, "${s.title}" by ${s.channel}, label "${s.label}"): ${s.text}\nHOST AFTER: ${s.react ? s.react + ' ' : ''}${units[idx.get(s.after) + 1]?.text || '(end)'}`).join('\n\n') });
@@ -165,8 +217,18 @@ export async function chooseSound(job, parsed, plan, pools, looks, { last = fals
       return true;
     });
   }
+  if (prev?.sound) {
+    const kept = prev.sound.filter((s) => {
+      const ok = fs.existsSync(s.file) && !isHost(`${s.title} ${s.channel} ${s.label}`);
+      if (!ok) job.warn(`the recorded clip after ${s.after} cannot be kept (file gone or about the host): that section's voice may be made again`);
+      return ok;
+    });
+    sound = keepRecorded(units, kept, sound, (narration * SOUND.maxShare) / (1 - SOUND.maxShare));
+    job.log(`choose: voice already recorded, ${kept.length} earlier clips kept, ${sound.length - kept.length} new ones without a lead-in`);
+  }
+  await ownSound(job, sound);
   const seconds = sound.reduce((n, s) => n + s.seconds, 0); const share = +(seconds / (narration + seconds)).toFixed(3);
-  const missing = !last && share < 0.17 ? (raw.missing || []).filter((m) => m?.ask && ['words', 'news'].includes(m.type)).slice(0, 2).map((m, i) => ({ id: `x${i + 1}`, type: m.type, ask: String(m.ask) })) : [];
+  const missing = !last && share < 0.17 ? (raw.missing || []).filter((m) => m?.ask && ['words', 'news'].includes(m.type) && !isHost(m.ask)).slice(0, 2).map((m, i) => ({ id: `x${i + 1}`, type: m.type, ask: String(m.ask) })) : [];
   job.log(`choose: ${sound.length} clips with sound, ${Math.round(seconds)} s (${Math.round(share * 100)}%)${missing.length ? `, searching for ${missing.length} more` : ''}`);
   for (const s of sound) job.log(`  after ${s.after} [${s.score}] ${s.seconds.toFixed(0)}s ${s.label || s.channel}: "${s.lead}" -> ${s.text.slice(0, 110)}`);
   if (last && share < 0.15) job.warn(`clips with sound are only ${Math.round(share * 100)}%`);

@@ -32,7 +32,12 @@ export class Job {
   saveStatus() { writeJson(path.join(this.dir, 'status.json'), { ...this.status, cost: this.L.summary(), updated: new Date().toISOString() }); }
   load(step) { return readJson(this.file(step)); }
   /** Delete a step's saved result and every later one, so they run again. */
-  redo(step) { for (const s of STEPS.slice(STEPS.indexOf(step))) if (fs.existsSync(this.file(s))) fs.unlinkSync(this.file(s)); }
+  redo(step) {
+    // the last choice of clips stays readable (SOUND_KEEP_VOICE), and new pictures need a new approval
+    if (fs.existsSync(this.file('choose'))) fs.copyFileSync(this.file('choose'), this.file('choose.prev'));
+    if (STEPS.indexOf(step) <= STEPS.indexOf('place')) fs.rmSync(path.join(this.dir, 'approved'), { force: true });
+    for (const s of STEPS.slice(STEPS.indexOf(step))) if (fs.existsSync(this.file(s))) fs.unlinkSync(this.file(s));
+  }
   async step(name, fn) {
     const saved = this.load(name);
     if (saved) { this.log(`skip ${name} (saved)`); this.status.done.push(name); return saved; }

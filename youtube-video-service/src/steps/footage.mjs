@@ -6,8 +6,15 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { CFG, CapError, readJson, writeJson, sleep, pool } from '../lib.mjs';
+import { topicsOf, subjectsOf } from '../topics.mjs';
 
-export const FOOTAGE = { inFlight: 2, pollMs: 15_000, waitMs: 90 * 60_000, creditUsd: 0.0025, reuseDays: 28, reuseMax: 8 };
+export const FOOTAGE = { inFlight: 2, pollMs: 15_000, waitMs: 90 * 60_000, creditUsd: 0.0025, reuseDays: 28, reuseMax: 8, minFreeGb: 15 };
+class DiskError extends Error {}
+/** A search downloads a lot: stop before the disk fills. */
+export function checkDisk(root = CFG.root, statfs = fs.statfsSync) {
+  const s = statfs(root); const free = (s.bavail * s.bsize) / 1e9; const min = Number(process.env.FOOTAGE_MIN_FREE_GB || FOOTAGE.minFreeGb);
+  if (free < min) throw new DiskError(`not enough disk space for a search: ${free.toFixed(1)} GB free, ${min} GB needed (FOOTAGE_MIN_FREE_GB)`);
+}
 const VIOLENT = ['graphic_violence_or_drugs', 'violence_or_abuse'];
 
 /** Usable clips of one finished footage job (strong first, never violent pictures) with everything the engine learned. */
@@ -60,14 +67,37 @@ export function sameStory(ask, people) {
 
 /** Run the searches for `needs`; given = { needId: [footage job ids] } skips the search. Returns { pools, jobs }. */
 export async function getFootage(job, needs, story, { given = {}, reuse = true } = {}) {
+  // background shots of a person we already hold enough of are not searched again (news and quotes always are)
+  const held = {};
+  if (reuse && story) {
+    const { heldClips, heldCounts, covers, storeMatches, ENOUGH } = await import('../clipstore.mjs');
+    // needs marked main were added because the store does not cover the person: they are always searched
+    for (const n of needs.filter((x) => ['broll', 'visuals'].includes(x.type) && !x.main && !given[x.id])) {
+      if (n.type === 'visuals') {
+        const found = storeMatches(n.ask);
+        if (found.length < ENOUGH.visuals) continue;
+        held[n.id] = found.slice(0, 60);
+        job.log(`no search for ${n.id}: we already hold ${found.length} clips that match`);
+        continue;
+      }
+      const person = (story.people || []).map((p) => p.name).find((p) => sameStory(n.ask, [p]));
+      if (!person) continue;
+      const topic = n.topic || topicsOf(n.ask.replace(/in court|court appearances/gi, '')).filter((t) => t !== 'interview')[0] || null;
+      const clips = heldClips(person, topic);
+      if (topic ? clips.length < ENOUGH.situation : !covers(heldCounts(person))) continue;
+      held[n.id] = clips.slice(0, 60);
+      job.log(`no search for ${n.id}: we already hold ${clips.length} clips of ${person}${topic ? ` (${topic})` : ''}`);
+    }
+  }
   const file = path.join(job.dir, 'footage-jobs.json');
   const saved = readJson(file, {});
   const ids = { ...saved, ...given };
+  for (const id of Object.keys(held)) ids[id] ??= [];
   if (needs.some((n) => !ids[n.id]) && !CFG.footageKey) throw new Error('FOOTAGE_INTERNAL_KEY missing');
   const jobs = {}; const old = [];
   await withJobs(async (col) => {
     if (reuse) {
-      const people = (story?.people || []).filter((p) => p.main !== false).map((p) => p.name);
+      const people = subjectsOf(story?.people);
       const since = new Date(Date.now() - FOOTAGE.reuseDays * 864e5);
       const mine = new Set(Object.values(ids).flat());
       const rows = await col.find({ status: 'done' }, { projection: { ask: 1, createdAt: 1, type: 1, 'result.type': 1, 'result.shown': 1 } }).sort({ createdAt: -1 }).limit(200).toArray();
@@ -93,6 +123,7 @@ export async function getFootage(job, needs, story, { given = {}, reuse = true }
       try {
         if (!ids[n.id]) {
           job.L.check();
+          checkDisk();
           ids[n.id] = [await submit(n, story)];
           saved[n.id] = ids[n.id]; writeJson(file, saved);
           job.log(`footage ${n.id} (${n.type}) -> ${ids[n.id][0]}: ${n.ask.slice(0, 100)}`);
@@ -109,16 +140,23 @@ export async function getFootage(job, needs, story, { given = {}, reuse = true }
           job.log(`footage ${n.id}: ${d.status}, ${d.result?.shown || 0} clips (${d.result?.strong || 0} strong)`);
         }
       } catch (e) {
-        if (e instanceof CapError) throw e;
+        if (e instanceof CapError || e instanceof DiskError) throw e;
         job.warn(`footage ${n.id} failed: ${e.message}`);
       }
       job.progress(`footage ${++done}/${needs.length}`);
     });
     const cap = res.find((r) => /cost cap/.test(r?.error || '')); if (cap) throw new CapError(cap.error);
+    const full = res.find((r) => /disk space/.test(r?.error || '')); if (full) throw new DiskError(full.error);
   });
   const pools = {};
   for (const n of needs) pools[n.id] = (ids[n.id] || []).flatMap((id) => footageClips(id)).map((c) => ({ ...c, need: n.id, needType: n.type }));
+  for (const [id, clips] of Object.entries(held)) if (!pools[id].length) pools[id] = clips.map((c) => ({ ...c, need: id, needType: needs.find((n) => n.id === id).type }));
   for (const o of old) pools[`r-${o.id}`] = footageClips(o.id).map((c) => ({ ...c, need: `r-${o.id}`, needType: o.type }));
+  if (reuse) {
+    const { storeClips } = await import('../clipstore.mjs');
+    const stored = storeClips(subjectsOf(story?.people));
+    if (stored.length) { pools.store = stored; job.log(`${stored.length} clips about these people from our own store`); }
+  }
   for (const n of needs) if (!pools[n.id].length) job.warn(`no usable clips for ${n.id}: ${n.ask.slice(0, 100)}`);
   return { pools, jobs, reused: old, funnel: Object.fromEntries(Object.entries(pools).map(([k, v]) => [k, v.length])) };
 }

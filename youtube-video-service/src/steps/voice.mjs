@@ -7,13 +7,13 @@ import path from 'node:path';
 import { CFG, sh, writeJson, readJson, rel, pool, transcribe, sleep, CapError } from '../lib.mjs';
 import { readWav, wavHeader } from '../render/wav.mjs';
 
-export const GAP = { min: 0.95, max: 1.1, unit: 0.95, section: 1.7, beforeClip: 0.6, afterClip: 0.7, open: 0.3 };
-// How he breathes, measured on his own videos (sentence pause 0.35 s typical, 0.7-1.2 s when a line has to land), a little calmer for
-// narration. The voice model alone leaves 0.08 s between sentences.
-export const BREATH = { sentence: 0.62, land: 0.88, run: 0.42, comma: 0.26, jewel: 0.2 };
-// The words a little slower, same pitch (eleven_v4 ignores its speed setting; stage directions in brackets made him sound less like himself).
-export const TEMPO = Number(process.env.VOICE_TEMPO || 0.94);
-const EL = { base: 'https://api.elevenlabs.io/v1', model: process.env.ELEVENLABS_MODEL || 'eleven_v4', voice: process.env.ELEVENLABS_VOICE_ID || '', creditUsd: 0.00018, maxWer: 0.1, tries: 2, perChar: 0.5, cap: Number(process.env.VOICE_CREDIT_CAP || 4000) };
+export const GAP = { min: 0.35, max: 0.7, unit: 0.45, section: 1.1, beforeClip: 0.6, afterClip: 0.7, open: 0.3 };
+// How he breathes, measured on his own videos next to ours (Dec 27): sentence pause about 0.3 s, 0.7 s only when a line has to
+// land. The voice model alone leaves 0.08 s between sentences.
+export const BREATH = { sentence: 0.32, land: 0.7, run: 0.22, comma: 0.15, jewel: 0.15 };
+// Speed of the words; 1 = as recorded (eleven_v4 ignores its speed setting; stage directions in brackets made him sound less like himself).
+export const TEMPO = Number(process.env.VOICE_TEMPO || 1);
+const EL = { base: 'https://api.elevenlabs.io/v1', model: process.env.ELEVENLABS_MODEL || 'eleven_v4', voice: process.env.ELEVENLABS_VOICE_ID || '', creditUsd: 0.00018, maxWer: 0.1, tries: 2, perChar: 0.5, cap: Number(process.env.VOICE_CREDIT_CAP || 5500) };
 
 /** Text as the voice should read it (emoji, dashes, symbols). The captions keep the script's own text. */
 export function speakable(text) {

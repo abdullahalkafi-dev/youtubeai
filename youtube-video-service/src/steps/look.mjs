@@ -50,7 +50,7 @@ export function splitShots(seconds, cuts) {
 }
 
 /** clips -> { key: look }. A look describes the clip's longest shot and lists every shot with its own description. */
-export async function lookClips(job, clips) {
+export async function lookClips(job, clips, { ask = askJson } = {}) {
   const store = readJson(LOOKS_FILE(), {});
   const todo = clips.filter((c) => !store[c.key]);
   const dir = job.sub('frames');
@@ -69,7 +69,7 @@ export async function lookClips(job, clips) {
       images.push(...fr.map((f) => ({ path: f })));
     }
     if (!images.length) return;
-    const ans = await askJson(job.L, { stage: 'look', system: SYSTEM, user: lines.join('\n'), images, effort: 'low', maxTokens: 9000 });
+    const ans = await ask(job.L, { stage: 'look', system: SYSTEM, user: lines.join('\n'), images, effort: 'low', maxTokens: 9000 });
     for (const [k, p] of keys) {
       const v = (ans.clips || []).find((x) => x.k === k);
       if (!v) continue;
@@ -90,7 +90,9 @@ export async function lookClips(job, clips) {
 /** pools -> { looks }. A clip nobody looked at is never used later. */
 export async function lookAt(job, pools) {
   const all = [...new Map(Object.values(pools).flat().map((c) => [c.key, c])).values()];
-  const clips = all.sort((a, b) => Number(b.strong) - Number(a.strong)).slice(0, LOOK.maxClips);
+  // the limit is about what we pay to describe: a clip described before does not count
+  const seen = readJson(LOOKS_FILE(), {}); const sorted = all.sort((a, b) => Number(b.strong) - Number(a.strong));
+  const clips = [...sorted.filter((c) => seen[c.key]), ...sorted.filter((c) => !seen[c.key]).slice(0, LOOK.maxClips)];
   if (clips.length < all.length) job.warn(`${all.length - clips.length} clips over the look limit are left out`);
   const looks = await lookClips(job, clips);
   const ok = Object.values(looks).filter((v) => v.shots.some((x) => x.usable)).length;
