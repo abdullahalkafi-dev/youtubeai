@@ -180,7 +180,15 @@ async function handle(req, res) {
   throw new Refuse(404, 'not found');
 }
 
+/** Not on the website yet (switched off, no login secret): only the health check answers; jobs are run by hand with run.mjs. */
+export const healthOnly = (c = C) => !c.enabled && !c.jwtSecret;
+
 async function main() {
+  if (healthOnly()) {
+    http.createServer((req, res) => (req.url === '/api/video/health' ? send(res, 200, { ok: true, enabled: false, working: false }) : send(res, 503, { message: 'off' })))
+      .listen(C.port, () => log(`video service on :${C.port} | health check only`));
+    return;
+  }
   if (!C.jwtSecret) throw new Error('JWT_SECRET missing');
   await connect();
   const back = await jobs.updateMany({ status: 'running' }, { $set: { status: 'queued' }, $inc: { attempts: -1 } });
