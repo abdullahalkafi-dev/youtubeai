@@ -8,6 +8,7 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 
 ## 2027-01-01: story score (live)
 
+- **Posts per video:** his own true stories from a video under 15 days old may give 5 posts in 14 days instead of 2-4 (`sourcePostCap`). On 86 own-story reels, later ones from the same video did as well as the first; only talk got worse. The first run had held back its strongest reel (story 71) because of the old limit.
 - **Undo:** `REEL_STORY_MODE=false` in `youtube-reel-service/.env.prod`, then recreate the reel stack. Everything ranks and gates as before.
 - **Check:** worker log lines `Story score: ...` (daily refit) and `Story facts: ...` (labelling); `reel_settings` keys `story-model:<channel>` and `story-health:<channel>`. Judge after 14 days (Jan 15): share of reels that are his own stories 70%+, Instagram skip under 32%, Facebook 10 s hold over 65%, hits 20%+ (December: 35%, 60%, 12%).
 - **Also:** a day whose run was skipped or failed (full disk, error) now still posts, from the stock of finished reels, after the 7 AM lock (`auto-publish.service.ts` stockOnly; a run the client paused stays silent). A reel up to 2 s under the minimum length is accepted (`assembly.ts`).
@@ -18,7 +19,6 @@ server, and how to undo it. Times are New York unless noted. Server: `ssh root@2
 - **Learning and self-check:** points are refit once a day; a fit that does not rank unseen reels (MIN_RHO 0.1) is refused. `reel_settings story-health:<channel>` keeps the match of the story score and of the critic score; the developer report warns when the story score stops matching views.
 - **New numbers kept per post:** Instagram `skipPct` (left in 3 s), Facebook `hold10Pct` (still there at 10 s), `follows`, `shares`.
 - **Fixed:** a working YouTube login kept its old error for weeks (`lastError: undefined` is dropped by the database; now null), which looked like a dead login. Source videos could leave the server while their copy was still uploading (19 did on Dec 31): the clean-up now evicts first and copies after, and the "disk first" rule starts at 2x the cap instead of 1.5x.
-- **Undo:** `REEL_STORY_MODE=false` in .env.prod and recreate reel-worker and reel-api: choosing, judging and posting work exactly as before.
 
 ## 2026-12-31 New York: source videos come from our own storage before YouTube
 

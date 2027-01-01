@@ -108,6 +108,8 @@ describe('age of the source video (Nov 17 audit)', () => {
     expect(sourcePostCap(50_000, 3)).toBe(4);
     expect(sourcePostCap(12_000, 3)).toBe(3);
     expect(sourcePostCap(4_000, 3)).toBe(2);
+    expect(sourcePostCap(4_000, 3, true)).toBe(5); // his own true story from a new video
+    expect(sourcePostCap(4_000, 30, true)).toBe(2);
     expect(sourcePostCap(50_000, 40)).toBe(2);
     expect(sourcePostCap(undefined, undefined)).toBe(2);
   });

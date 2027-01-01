@@ -156,10 +156,17 @@ export const SAME_STORY_DAYS = 30;
 export const MAX_POSTS_PER_SOURCE = 2;
 export const SOURCE_WINDOW_DAYS = 14;
 /**
+ * The host's own true stories do not wear a video out (Jan 1 2027, 86 reels): with 2 or more earlier posts from the same video they did as well
+ * as the first one (log lift +0.06, +0.54, +0.06 against +0.09); only talk got worse (-0.18 to -0.60). So they get more places while the video is new.
+ */
+export const OWN_STORY_POSTS_PER_SOURCE = 5;
+export const OWN_STORY_FRESH_DAYS = 15;
+/**
  * Posts a source video may give within SOURCE_WINDOW_DAYS: a big video that is still new has far more to say (the Nov 11-15 live streams
  * held 25-50 moments each), so it gets more; any other video keeps the old limit.
  */
-export function sourcePostCap(views: number | undefined, ageDays: number | undefined): number {
+export function sourcePostCap(views: number | undefined, ageDays: number | undefined, ownStory = false): number {
+  if (ownStory && ageDays !== undefined && ageDays <= OWN_STORY_FRESH_DAYS) return OWN_STORY_POSTS_PER_SOURCE;
   if (ageDays === undefined || ageDays > RECENT_TIER_DAYS) return MAX_POSTS_PER_SOURCE;
   const v = views ?? 0;
   return v >= 30_000 ? 4 : v >= 10_000 ? 3 : MAX_POSTS_PER_SOURCE;

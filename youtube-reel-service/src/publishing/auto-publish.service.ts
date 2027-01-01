@@ -301,7 +301,7 @@ export class AutoPublishService {
 
   /** Why a reel would repeat what the channel just posted (null = it does not). */
   private repeatReason(
-    r: { embedding?: number[]; clips?: Array<{ youtubeId?: string }> },
+    r: { embedding?: number[]; clips?: Array<{ youtubeId?: string }>; critique?: { story?: boolean } },
     h: { stories: number[][]; sourcePosts: Map<string, number> },
     info: Map<string, { publishedAt: Date; views: number }> = new Map(),
   ): string | null {
@@ -311,7 +311,7 @@ export class AutoPublishService {
       const used = h.sourcePosts.get(id) ?? 0;
       const s = info.get(id);
       // a big video that is still new may give more posts (sourcePostCap); hot mode off: the old limit of 2
-      const cap = this.cfg.REEL_HOT_MODE && s ? sourcePostCap(s.views, (Date.now() - s.publishedAt.getTime()) / 86_400_000) : sourcePostCap(undefined, undefined);
+      const cap = this.cfg.REEL_HOT_MODE && s ? sourcePostCap(s.views, (Date.now() - s.publishedAt.getTime()) / 86_400_000, this.cfg.REEL_STORY_MODE && !!r.critique?.story) : sourcePostCap(undefined, undefined);
       if (used >= cap) return `Its video already gave ${used} posts in the last ${SOURCE_WINDOW_DAYS} days`;
     }
     return null;
