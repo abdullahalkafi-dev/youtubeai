@@ -4,6 +4,7 @@ import { FacebookLaneService } from '../publishing/facebook-lane.service';
 import { InstagramLaneService } from '../publishing/instagram-lane.service';
 import { FacebookReplyService } from '../publishing/facebook-reply.service';
 import { LanesService } from './lanes.service';
+import { StoryFactsService } from './story-facts.service';
 import { LearningService } from '../publishing/learning.service';
 import { DailyService } from './daily.service';
 import { OpsReportService } from './ops-report.service';
@@ -63,6 +64,7 @@ export class MaintenanceService {
     private readonly lanes: LanesService,
     private readonly ops: OpsReportService,
     private readonly alerts: AlertService,
+    private readonly storyFacts: StoryFactsService,
   ) {}
 
   async run(task: 'recover' | 'cookie-health' | 'cleanup' | 'metrics' | 'daily' | 'auto-publish' | 'facebook-lane' | 'instagram-lane' | 'facebook-reply' | 'facebook-reply-post' | 'weekly-review' | 'ops-report') {
@@ -162,6 +164,11 @@ export class MaintenanceService {
       this.logger.warn(`New-upload analysis failed: ${errMsg(err)}`);
     }
     try {
+      await this.storyFacts.backfill(); // facts of new moments and reels, before anything is chosen from them
+    } catch (err) {
+      this.logger.warn(`Story facts failed: ${errMsg(err)}`);
+    }
+    try {
       await this.lanes.newsReels(); // a same-day reel from each new long video once it is analyzed
     } catch (err) {
       this.logger.warn(`News reels failed: ${errMsg(err)}`);
@@ -258,7 +265,6 @@ export class MaintenanceService {
     await this.cleanupUploads();
     await this.cleanupOldReelVideos();
     const present = await this.sources.find({ videoPresent: true, kind: { $ne: 'upload' } }).sort({ lastUsedAt: 1 }).select('youtubeId videoKey sizeBytes lastUsedAt archivedAt').lean();
-    void this.archiveNew(); // in the background: a big upload must not hold up the posting tasks in this queue
     const busy = new Set(
       (await this.reels.find({ status: { $in: ['queued', 'rendering'] } }).select('clips.youtubeId').lean()).flatMap((r) => r.clips.map((c) => c.youtubeId)),
     );
@@ -269,6 +275,9 @@ export class MaintenanceService {
       await this.sources.updateOne({ youtubeId: s.youtubeId }, { $set: { videoPresent: false } });
       this.logger.log(`Evicted cached source ${s.youtubeId} (${((s.sizeBytes ?? 0) / 1e6).toFixed(0)}MB)`);
     }
+    // After the eviction, never beside it (Dec 31 2026: 19 videos left the server while their copy was still being made). In the background: a big
+    // upload must not hold up the posting tasks in this queue.
+    void this.archiveNew();
   }
 
   /** Copy source videos that are not in the shared storage yet, longest unused first (they leave the server first). Never throws. */

@@ -373,12 +373,14 @@ export class InstagramPublisher implements Publisher, OnModuleInit {
       if (views === undefined) continue;
       const watch = await this.get(`${GRAPH}/${encodeURIComponent(id)}/insights`, { metric: 'ig_reels_avg_watch_time', access_token: accessToken }).catch(() => null);
       const avgMs = insightValue(watch, 'ig_reels_avg_watch_time');
+      const skip = await this.get(`${GRAPH}/${encodeURIComponent(id)}/insights`, { metric: 'reels_skip_rate', access_token: accessToken }).catch(() => null);
       out.set(id, {
         views,
         likes: numberOr(node?.like_count),
         comments: numberOr(node?.comments_count),
         saves: insightValue(insights, 'saved'),
         shares: insightValue(insights, 'shares'),
+        skipPct: insightValue(skip, 'reels_skip_rate'),
         avgViewDurationSec: avgMs !== undefined ? Math.round(avgMs / 100) / 10 : undefined,
         provisional: true,
         source: 'instagram-graph-api',

@@ -30,6 +30,8 @@ export interface OpsReportBody {
   facebook?: { enabled: boolean; paused: boolean; pausedReason: string | null; posted: number; published: number; failed: Array<{ postId: string; source: string; errorCode: string | null; error: string }> };
   /** Hot videos first (Nov 17 2026): how many of the day's reels were cut from a video under 15 days old (youngest source of each reel). */
   hot?: { fromHot: number; made: number; relaxed?: number };
+  /** The daily self-check of the scores against real views (AutoPublishService.storyModel): rank match on the newest reels, 1 = perfect, 0 = nothing. */
+  story?: { reels: number; story: { n: number; rho: number | null; ok: boolean }; critic: { n: number; rho: number | null }; heldOut: number | null; refit: boolean } | null;
 }
 
 /** Posts per day the stock has to cover when the auto-publish slots are unknown (2 slots since Nov 6 2026). */
@@ -63,6 +65,8 @@ export function opsIssues(b: OpsReportBody, now: Date = new Date()): string[] {
     const age = Math.floor((now.getTime() - new Date(b.session.cookiesUpdatedAt).getTime()) / 86_400_000);
     if (age > COOKIE_MAX_AGE_DAYS) out.push(`YouTube cookies are ${age} days old`);
   }
+
+  if (b.story && !b.story.story.ok) out.push(`The story score no longer matches views (${b.story.story.rho} on the last ${b.story.story.n} reels): check publishing/story-score.ts`);
 
   if (b.renders.failed) out.push(`${b.renders.failed} reel render(s) failed`);
   if (b.renders.fullscreenFallbacks.length) out.push(`${b.renders.fullscreenFallbacks.length} reel(s) fell back to the classic look after a full-screen render error: ${cut(b.renders.fullscreenFallbacks[0].note, 200)}`);

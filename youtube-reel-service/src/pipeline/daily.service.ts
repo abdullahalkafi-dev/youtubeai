@@ -31,6 +31,8 @@ export const EXPLORE_TOPIC_REELS = 2;
 /** Reels a day should end with (the posting plan fills five slots); below this the day is topped up, then given a backup campaign. */
 /** Before Nov 6 2026 the day aimed at 5 reels; now the target is cfg.REEL_DAILY_REELS (2). Kept as the old default for reference. */
 export const DAILY_REEL_FLOOR = 5;
+/** The reason of a run the client switched off (the posting plan reads it). */
+export const PAUSED_BY_CLIENT = 'Paused by you';
 export const NO_TOPIC_REASON = 'Not enough matching footage for any topic today';
 
 /** Next 4:00 AM New York (handles daylight-saving changes: NY offsets are whole hours). */
@@ -136,7 +138,7 @@ export class DailyService {
     if (trigger === 'schedule' && !(await this.isEnabled(channelId))) {
       // A paused day still records what the brain WOULD have chosen, so its choices can be judged before it is switched on.
       const shadow = await this.shadowPick(cid, date);
-      return skip('Paused by you', shadow ?? {});
+      return skip(PAUSED_BY_CLIENT, shadow ?? {});
     }
     if (freeDiskGb(this.cfg.REEL_WORK_DIR) < this.cfg.REEL_MIN_FREE_DISK_GB) return skip('Server disk is almost full');
 

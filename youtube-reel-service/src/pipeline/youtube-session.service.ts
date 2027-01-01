@@ -24,7 +24,7 @@ export interface SessionState {
   updatedAt?: Date;
   lastCheckAt?: Date;
   lastOkAt?: Date;
-  lastError?: string;
+  lastError?: string | null;
   refreshedAt?: Date;
 }
 
@@ -131,7 +131,7 @@ export class YouTubeSessionService {
         updatedAt: new Date(),
         lastCheckAt: new Date(),
         lastOkAt: new Date(),
-        lastError: undefined,
+        lastError: null,
       });
       await this.queues.resumeDownloads();
       await this.releaseBlockedSources();
@@ -151,7 +151,7 @@ export class YouTubeSessionService {
     }
     const result = await this.withCookieFile((file) => this.probe(file!));
     if (result.ok) {
-      await this.patch({ status: 'ok', lastCheckAt: new Date(), lastOkAt: new Date(), lastError: undefined });
+      await this.patch({ status: 'ok', lastCheckAt: new Date(), lastOkAt: new Date(), lastError: null }); // null, not undefined: undefined is dropped by the database and the old error stayed for weeks
       if (await this.queues.q.download.isPaused()) {
         await this.queues.resumeDownloads();
         await this.releaseBlockedSources();

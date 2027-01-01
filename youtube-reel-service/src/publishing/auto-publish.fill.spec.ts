@@ -20,7 +20,7 @@ interface FakeReel {
   status: 'todo';
 }
 
-function setup(opts: { date: string; todayCamp: Types.ObjectId; campStatus?: string; existingItems?: any[]; reels: FakeReel[]; claim?: boolean }) {
+function setup(opts: { date: string; todayCamp: Types.ObjectId; campStatus?: string; existingItems?: any[]; reels: FakeReel[]; claim?: boolean; run?: Record<string, unknown> }) {
   const channelId = String(oid());
   const settings = { enabled: true, privacy: 'public', slots: ['08:00', '09:00', '20:00', '21:00', '22:00'], extraSlots: [], minScore: 65, maxPerDay: 5, spacingMin: 60, pausedReason: null, pausedAt: null };
   const day = opts.existingItems ? { _id: oid(), status: 'planned', items: opts.existingItems, held: [] } : null;
@@ -39,7 +39,7 @@ function setup(opts: { date: string; todayCamp: Types.ObjectId; campStatus?: str
     }),
     deleteOne: jest.fn(),
   };
-  svc.runs = { findOne: () => ({ lean: async () => ({ campaignId: opts.todayCamp, exploreCampaignId: null, rescueExhausted: false, fallbackCount: 0 }) }) };
+  svc.runs = { findOne: () => ({ lean: async () => opts.run ?? ({ status: 'started', campaignId: opts.todayCamp, exploreCampaignId: null, rescueExhausted: false, fallbackCount: 0 }) }) };
   svc.campaigns = { find: () => chain([{ _id: opts.todayCamp, status: opts.campStatus ?? 'partial', track: 'main' }]) };
   svc.reels = {
     find: jest.fn((q: any) => {
@@ -94,6 +94,18 @@ describe('auto-publish fills the day', () => {
     expect(out).toMatchObject({ status: 'planned', planned: 1, fromStock: 0 });
     expect(created).toHaveLength(1);
     expect(created[0].track).toBe('main');
+  });
+
+  it.each([
+    ['skipped', 'Server disk is almost full', '07:30', 'planned'],
+    ['failed', 'boom', '07:30', 'planned'],
+    ['skipped', 'Server disk is almost full', '05:10', 'no-run'],
+    ['skipped', 'Paused by you', '07:30', 'no-run'],
+  ])('a %s run (%s) at %s: %s', async (status, reason, at, want) => {
+    const { svc, channelId, created } = setup({ date, todayCamp: oid(), run: { status, reason }, reels: [reel(oid(), 90, ['tupac'], 5)] });
+    svc.campaigns = { find: () => chain([]) }; // no campaign was made that day
+    expect((await svc.plan(channelId, nyToUtc(date, at))).status).toBe(want);
+    expect(created).toHaveLength(want === 'planned' ? 1 : 0);
   });
 
   it('before 7 AM it waits while today\'s campaigns are still making reels', async () => {

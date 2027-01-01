@@ -239,7 +239,7 @@ export class FacebookLaneService implements OnModuleInit {
       .find({ channelId: cid, status: 'todo', createdAt: { $gte: new Date(now.getTime() - NEWEST_STOCK_DAYS * 86_400_000) } })
       .sort({ createdAt: -1 })
       .limit(40)
-      .select('scores.overall critique.verdict packaging.title concept')
+      .select('scores.overall storyScore critique.verdict critique.story packaging.title concept')
       .lean();
     if (!rows.length) return [];
     const taken = await this.posts.find({ reelId: { $in: rows.map((r) => r._id) }, status: { $nin: ['cancelled', 'failed'] } }).select('reelId').lean();
@@ -247,7 +247,9 @@ export class FacebookLaneService implements OnModuleInit {
     const lookOk = await this.publish.lookAllowedIds(rows.map((r) => String(r._id))); // only full-screen reels (SOCIAL_LOOK_ONLY)
     return rows
       .filter((r) => !used.has(String(r._id)) && lookOk.has(String(r._id)))
-      .filter((r) => !gateReason({ score: r.scores?.overall ?? null, verdict: r.critique?.verdict ?? null, preflightErrors: [], hasActivePost: false, minScore }))
+      .filter((r) => !gateReason({ score: r.scores?.overall ?? null, verdict: r.critique?.verdict ?? null, preflightErrors: [], hasActivePost: false, minScore, story: this.cfg.REEL_STORY_MODE && !!r.critique?.story }))
+      // story mode: the best story first (reels made before it have no score and count as neutral), newest first on ties
+      .sort((a, b) => (this.cfg.REEL_STORY_MODE ? (b.storyScore ?? 50) - (a.storyScore ?? 50) : 0))
       .map((r) => ({ reelId: String(r._id), score: r.scores?.overall ?? null, title: r.packaging?.title || r.concept || 'Reel', youtubeUrl: null }));
   }
 

@@ -12,11 +12,13 @@ import { ReelPostMetric, ReelPostMetricDocument } from '../db/schemas/reel-post-
 import { ReelPost, ReelPostDocument } from '../db/schemas/reel-post.schema';
 import { Reel, ReelDocument } from '../db/schemas/reel.schema';
 import { SharedChannel, SharedChannelDocument, SourceVideo, SourceVideoDocument } from '../db/schemas/shared.readonly';
-import { nyDate } from '../pipeline/daily.service';
+import { nyDate, PAUSED_BY_CLIENT } from '../pipeline/daily.service';
 import { assignRotation, AutoSettings, autoBaseline, chooseReels, concreteness, DEFAULT_AUTO_SETTINGS, freeSlots, gateReason, jitterRunAt, LEGACY_VIEWS_PAUSE, lockAt, MIN_LEAD_MIN, parseSlot, PlanReel, platformTrouble, SLOW_DAYS, SLOW_POSTS, slowSlots, validSlot, viewsCollapse } from './auto-plan';
 import { assignBandit, banditReady, DayPost, posteriors, rankObservations } from './slot-bandit';
 import { AppealModel, ageTier, cosine, hotCheck, DEFAULT_APPEAL_MODEL, fitAppealModel, isCommentary, openerKind, SAME_STORY, SAME_STORY_DAYS, SOURCE_WINDOW_DAYS, sourcePostCap, topicKind, withAge } from './appeal-model';
 import { PublishService } from './publish.service';
+import { DEFAULT_STORY_MODEL, fitStoryModel, RECENT_SOURCE_DAYS, scoreHealth, StoryFacts, StoryModel, storyRows, storyScore } from './story-score';
+import { FACTS_VERSION } from '../prompts/facts.prompt';
 import { PublisherRegistry } from './registry';
 
 const key = (channelId: string | Types.ObjectId) => `autopublish:${channelId}`;
@@ -40,7 +42,7 @@ const isBrandName = (n: string) => /mecca|^unique$/i.test(n.trim());
 
 /** What the ranking needs about a reel: who it is about, how much of the channel's traffic that person has, and how its source video is doing. */
 export function appealInputs(
-  reel: { entityNames?: string[]; packaging?: { title?: string }; hookText?: string; concept?: string; clips?: Array<{ youtubeId?: string }> },
+  reel: { entityNames?: string[]; packaging?: { title?: string }; hookText?: string; concept?: string; clips?: Array<{ youtubeId?: string }>; facts?: StoryFacts },
   source: { publishedAt: Date; views: number } | undefined,
   shares: Map<string, number>,
   now = Date.now(),
@@ -49,7 +51,9 @@ export function appealInputs(
   personUses: Map<string, number> = new Map(),
   /** Hot mode: a reel from a newer source video gets the model's age lift. Off: age does not count. */
   hot = true,
-): Pick<PlanReel, 'named' | 'demand' | 'sourceVelocity' | 'sourceAgeDays' | 'concrete' | 'sourceIds' | 'recentSourceUses' | 'lift' | 'recentPersonUses' | 'commentary'> {
+  /** Story mode: the points for the reel's facts (null = off, ranked as before). */
+  story: StoryModel | null = null,
+): Pick<PlanReel, 'story' | 'named' | 'demand' | 'sourceVelocity' | 'sourceAgeDays' | 'concrete' | 'sourceIds' | 'recentSourceUses' | 'lift' | 'recentPersonUses' | 'commentary'> {
   const people = (reel.entityNames ?? []).filter((n) => !isBrandName(n)).map((n) => n.toLowerCase());
   const age = source ? (now - source.publishedAt.getTime()) / 86_400_000 : undefined;
   const sourceIds = [...new Set((reel.clips ?? []).map((c) => c.youtubeId).filter((x): x is string => !!x))];
@@ -63,7 +67,9 @@ export function appealInputs(
     recentSourceUses: Math.max(0, ...sourceIds.map((id) => recentUses.get(id) ?? 0)),
     lift: model.opener[openerKind(reel.hookText)] + model.topic[topicKind(reelText(reel))] + (hot ? (model.age ?? DEFAULT_APPEAL_MODEL.age)[ageTier(age)] : 0),
     recentPersonUses: Math.max(0, ...people.map((n) => personUses.get(n) ?? 0)),
-    commentary: isCommentary({ hook: reel.hookText, title: reel.packaging?.title, text: reelText(reel) }),
+    // story mode: every reel that is only talk shares the one commentary place of the day
+    commentary: story && reel.facts ? reel.facts.kind === 'talk' : isCommentary({ hook: reel.hookText, title: reel.packaging?.title, text: reelText(reel) }),
+    ...(story && reel.facts ? { story: storyScore(reel.facts, story, { recent: age !== undefined && age <= RECENT_SOURCE_DAYS }) } : {}),
   };
 }
 
@@ -329,6 +335,55 @@ export class AutoPublishService {
     }
   }
 
+  /**
+   * The points of the story score, learned from this channel's own posts on every platform (views three days after posting), at most once a
+   * day. A fit that does not rank reels it has not seen is not used (MIN_RHO). Null when story mode is off. The result of the daily
+   * self-check, for the new score and for the old critic score side by side, is kept in `story-health:<channel>` (developer report).
+   */
+  async storyModel(channelId: Types.ObjectId, now = new Date()): Promise<StoryModel | null> {
+    if (!this.cfg.REEL_STORY_MODE) return null;
+    const k = `story-model:${channelId}`;
+    const stored = (await this.settingsModel.findOne({ key: k }).lean())?.value as (StoryModel & { version?: string; checkedAt?: string }) | undefined;
+    const cur: StoryModel = stored?.weights && stored.version === FACTS_VERSION ? stored : DEFAULT_STORY_MODEL;
+    if (stored?.version === FACTS_VERSION && stored.checkedAt && now.getTime() - new Date(stored.checkedAt).getTime() < 24 * 3_600_000) return cur;
+    try {
+      const posts = await this.posts.find({ channelId, status: 'published', publishedAt: { $lte: new Date(now.getTime() - 72 * 3_600_000) } }).select('_id reelId platform publishedAt').lean();
+      const snaps = await this.metrics.find({ postId: { $in: posts.map((p) => p._id) }, checkpoint: { $in: ['48h', '3d'] } }).select('postId checkpoint views').lean();
+      const views = new Map<string, number>();
+      for (const c of ['48h', '3d']) for (const s of snaps) if (s.checkpoint === c) views.set(String(s.postId), s.views ?? 0); // 3 days wins when both exist
+      const reels = await this.reels.find({ _id: { $in: posts.map((p) => p.reelId) }, factsVersion: FACTS_VERSION }).select('facts scores.overall clips.youtubeId').lean();
+      const byId = new Map(reels.map((r) => [String(r._id), r]));
+      const info = await this.sourceInfo(reels.flatMap((r) => (r.clips ?? []).map((c) => c.youtubeId)));
+      const input = posts.flatMap((p) => {
+        const r = byId.get(String(p.reelId));
+        const v = views.get(String(p._id));
+        if (!r?.facts || v === undefined || !p.publishedAt) return [];
+        const at = new Date(p.publishedAt);
+        const src = youngestSource(r.clips, info);
+        return [{ reelId: String(r._id), platform: p.platform, views: v, at, facts: r.facts, recent: !!src && (at.getTime() - src.publishedAt.getTime()) / 86_400_000 <= RECENT_SOURCE_DAYS }];
+      });
+      const rows = storyRows(input);
+      const fit = fitStoryModel(rows, now);
+      const next = fit.used ? fit.model : cur;
+      await this.settingsModel.updateOne({ key: k }, { $set: { value: { ...next, version: FACTS_VERSION, checkedAt: now.toISOString() } } }, { upsert: true });
+      const ids = [...new Set(input.map((x) => x.reelId))]; // storyRows keeps this order
+      const health = {
+        at: now.toISOString(),
+        reels: rows.length,
+        story: scoreHealth(rows.map((r) => ({ score: storyScore(r.facts, next, { recent: r.recent }), lift: r.lift, at: r.at }))),
+        critic: scoreHealth(rows.map((r, i) => ({ score: byId.get(ids[i])?.scores?.overall ?? 0, lift: r.lift, at: r.at }))),
+        heldOut: fit.rho === null ? null : Math.round(fit.rho * 100) / 100,
+        refit: fit.used,
+      };
+      await this.settingsModel.updateOne({ key: `story-health:${channelId}` }, { $set: { value: health } }, { upsert: true });
+      this.logger.log(`Story score: ${rows.length} reels, held-out match ${health.heldOut ?? 'n/a'} (${fit.used ? 'points refit' : 'points kept'}); last ${health.story.n} reels: story ${health.story.rho}, critic ${health.critic.rho}`);
+      return next;
+    } catch (err) {
+      this.logger.warn(`Story score refit failed: ${errMsg(err)}`);
+      return cur;
+    }
+  }
+
   /** Fits the lifts on every posted YouTube reel's views about 48 hours after posting. */
   async refitAppealModel(channelId: Types.ObjectId, now = new Date()): Promise<AppealModel> {
     const posts = await this.posts.find({ channelId, platform: 'youtube', status: 'published', publishedAt: { $lte: new Date(now.getTime() - 48 * 3_600_000) } }).select('_id reelId latestMetrics publishedAt').lean();
@@ -402,8 +457,11 @@ export class AutoPublishService {
     const empty = freeSlots({ date, now, slots: slowed ? slowSlots(s.slots) : s.slots, extraSlots: slowed ? [] : s.extraSlots, taken, spacingMin: s.spacingMin });
     if (!empty.length) return { status: 'already-planned' as const };
 
-    const run = await this.runs.findOne({ channelId: cid, date, status: 'started' }).lean();
-    if (!run?.campaignId) return { status: 'no-run' as const };
+    const run = await this.runs.findOne({ channelId: cid, date }).lean();
+    // A day whose run was skipped or failed still has its posts: after the lock they come from the stock of finished reels (Dec 31 2026: the disk was
+    // full, the run was skipped and ready reels waited unposted). A run the client paused stays silent, as before.
+    const stockOnly = !!run && !beforeLock && ['skipped', 'failed'].includes(run.status) && run.reason !== PAUSED_BY_CLIENT;
+    if (!run || (!stockOnly && (run.status !== 'started' || !run.campaignId))) return { status: 'no-run' as const };
     const camps = await this.campaigns
       .find({ $or: [{ _id: { $in: [run.campaignId, run.exploreCampaignId].filter(Boolean) } }, { channelId: cid, origin: 'daily', dailyDate: date }] })
       .select('status track')
@@ -443,6 +501,7 @@ export class AutoPublishService {
       const shares = await this.ownShares(cid);
       const recentUses = await this.recentSourceUses(cid, now);
       const model = await this.appealModel(cid, now);
+      const story = await this.storyModel(cid, now);
       const history = await this.postedHistory(cid, now).catch((err) => {
         this.logger.warn(`Posted history unavailable, repeat rules skipped this pass: ${errMsg(err)}`);
         return { stories: [] as number[][], sourcePosts: new Map<string, number>(), personUses: new Map<string, number>() };
@@ -454,7 +513,7 @@ export class AutoPublishService {
         // newest first, NOT by critic score: the score does not predict views, the ranking below picks (appeal)
         const rows = await this.reels
           .find({ channelId: cid, status: 'todo', _id: { $nin: [...plannedIds].map((x) => new Types.ObjectId(x)) }, ...filter })
-          .select('+embedding campaignId scores.overall critique.verdict packaging.title concept hookText entitySlugs entityNames createdAt clips.youtubeId')
+          .select('+embedding campaignId facts scores.overall critique.verdict critique.story packaging.title concept hookText entitySlugs entityNames createdAt clips.youtubeId')
           .sort({ createdAt: -1 })
           .limit(limit)
           .lean();
@@ -466,7 +525,7 @@ export class AutoPublishService {
           const title = r.packaging?.title || r.concept || 'Reel';
           const pre = await this.publish.preflight(channelId, String(r._id), 'youtube', { privacy: s.privacy, scheduleAt: null }).catch((e) => ({ canPublish: false, issues: [{ level: 'error', message: errMsg(e) }] }));
           const errors = (pre.issues as Array<{ level: string; message: string }>).filter((i) => i.level === 'error').map((i) => i.message);
-          const reason = gateReason({ score: r.scores?.overall ?? null, verdict: r.critique?.verdict ?? null, preflightErrors: errors, hasActivePost: false, minScore: s.minScore });
+          const reason = gateReason({ score: r.scores?.overall ?? null, verdict: r.critique?.verdict ?? null, preflightErrors: errors, hasActivePost: false, minScore: s.minScore, story: !!story && !!r.critique?.story });
           if (reason) {
             if (source === 'fresh' && !heldIds.has(String(r._id))) {
               held.push({ reelId: r._id, title, reason });
@@ -474,7 +533,7 @@ export class AutoPublishService {
             }
             continue;
           }
-          const item = { id: String(r._id), score: r.scores?.overall ?? 0, entities: r.entitySlugs ?? [], createdAt: new Date(r.createdAt as Date).getTime(), title, campaignId: r.campaignId as Types.ObjectId, track: source === 'fresh' ? trackOf.get(String(r.campaignId)) : undefined, ...appealInputs(r, youngestSource(r.clips, info), shares, Date.now(), recentUses, model, history.personUses, this.cfg.REEL_HOT_MODE) };
+          const item = { id: String(r._id), score: r.scores?.overall ?? 0, entities: r.entitySlugs ?? [], createdAt: new Date(r.createdAt as Date).getTime(), title, campaignId: r.campaignId as Types.ObjectId, track: source === 'fresh' ? trackOf.get(String(r.campaignId)) : undefined, ...appealInputs(r, youngestSource(r.clips, info), shares, Date.now(), recentUses, model, history.personUses, this.cfg.REEL_HOT_MODE, story) };
           const why = this.repeatReason(r as any, history, info);
           if (why) {
             repeats.push({ ...item, source, why });

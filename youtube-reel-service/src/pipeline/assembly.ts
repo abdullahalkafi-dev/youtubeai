@@ -180,7 +180,8 @@ export function assemble(clips: PlannedClip[], materials: Map<string, Material>,
       const speed = f.pace.speed > 0 ? f.pace.speed : 1;
       if (finished > f.maxSec) {
         errors.push(`the finished reel would run ${finished.toFixed(1)}s (footage ${duration.toFixed(1)}s) but may not pass ${f.maxSec}s — cut about ${Math.ceil((finished - f.maxSec) * speed) + 1}s of footage`);
-      } else if (finished < f.minSec) {
+      } else if (finished < f.minSec - 2) {
+        // up to 2 s short is fine: on Jan 1 2027 a true story was lost for running 34.1 s instead of 35
         errors.push(`the finished reel would run only ${finished.toFixed(1)}s (footage ${duration.toFixed(1)}s) and must reach ${f.minSec}s — add about ${Math.ceil((f.minSec - finished) * speed) + 1}s of story`);
       }
     } else {

@@ -397,8 +397,10 @@ export class FacebookPublisher implements Publisher, OnModuleInit {
       const views = await this.insight(id, accessToken, VIEW_METRICS);
       if (views === undefined) continue;
       const avgMs = await this.insight(id, accessToken, ['post_video_avg_time_watched']);
+      const extra = await this.behaviour(id, accessToken);
       out.set(id, {
         views,
+        ...extra,
         likes: numberOr(node?.likes?.summary?.total_count),
         comments: numberOr(node?.comments?.summary?.total_count),
         avgViewDurationSec: avgMs !== undefined ? Math.round(avgMs / 100) / 10 : undefined,
@@ -408,6 +410,21 @@ export class FacebookPublisher implements Publisher, OnModuleInit {
       });
     }
     return out;
+  }
+
+  /** Who stayed for 10 seconds, who followed and who shared. Each is asked alone: one unknown name makes Facebook refuse the whole list. */
+  private async behaviour(videoId: string, token: string): Promise<{ hold10Pct?: number; follows?: number; shares?: number }> {
+    const value = async (metric: string): Promise<any> => {
+      try {
+        const d = await this.get(`${GRAPH}/${encodeURIComponent(videoId)}/video_insights`, { metric, access_token: token });
+        return d?.data?.[0]?.values?.[0]?.value;
+      } catch {
+        return undefined;
+      }
+    };
+    const [graph, follows, social] = await Promise.all([value('post_video_retention_graph'), value('post_video_followers'), value('post_video_social_actions')]);
+    const ten = numberOr(graph?.['10']);
+    return { hold10Pct: ten !== undefined ? Math.round(ten * 1000) / 10 : undefined, follows: numberOr(follows), shares: numberOr(social?.SHARE) };
   }
 
   /** The newest value of the first metric Facebook answers; undefined when none is readable. */

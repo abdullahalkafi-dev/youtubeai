@@ -21,8 +21,9 @@ import {
   RELAXED_DIRECTOR,
   REVISION_SYSTEM,
   RevisionSchema,
+  STORY_DIRECTOR,
 } from '../prompts/director.prompt';
-import { buildCriticUser, CRITIC_SYSTEM, CriticReview, CriticSchema, longCritic, overallScore, passesBar, RELAXED_CRITIC, worthSecondLook } from '../prompts/critic.prompt';
+import { buildCriticUser, CRITIC_SYSTEM, CriticReview, CriticSchema, longCritic, overallScore, passesBar, passesStoryGate, RELAXED_CRITIC, STORY_CRITIC, worthSecondLook } from '../prompts/critic.prompt';
 import { contextSecFor, MAX_END_TAIL_SEC, maxClipsFor, paceFromConfig } from './reel-length';
 import { buildPackagingUser, PACKAGING_SYSTEM, PackagingResult, PackagingSchema } from '../prompts/packaging.prompt';
 import { OrchestratorService } from '../queue/orchestrator.service';
@@ -30,6 +31,9 @@ import { QueueService } from '../queue/queue.service';
 import { assemble, Assembled, AssembleRules, Material } from './assembly';
 import { EntityService } from './entity.service';
 import { formatLine } from './transcript';
+import { FACTS_VERSION } from '../prompts/facts.prompt';
+import { isOwnStory, StoryFacts, StoryModel, storyScore } from '../publishing/story-score';
+import { StoryFactsService } from './story-facts.service';
 import { fullVideoLine, stripBrandPrefix, withFullVideoLine } from '../publishing/description';
 
 interface Candidate {
@@ -41,6 +45,9 @@ interface Candidate {
   asm: Assembled;
   review?: CriticReview;
   overall?: number;
+  /** Story mode: what the cut is, and its points (story-score.ts). Missing when the labelling failed: the old bar then applies. */
+  facts?: StoryFacts;
+  story?: number;
   revised: boolean;
   lastErrors: string[];
   embedding?: number[];
@@ -96,6 +103,7 @@ export class ComposerService {
     private readonly orchestrator: OrchestratorService,
     private readonly entities: EntityService,
     private readonly queues: QueueService,
+    private readonly storyFacts: StoryFactsService,
   ) {}
 
   /**
@@ -182,8 +190,19 @@ export class ComposerService {
     } catch (err) {
       this.logger.warn(`Campaign embedding failed: ${errMsg(err)}`);
     }
+    const storyModel = this.storyFacts.enabled ? await this.storyFacts.model(campaign.channelId) : null;
+    if (storyModel) {
+      const unlabelled = usable.filter((m) => m.factsVersion !== FACTS_VERSION);
+      const found = unlabelled.length ? await this.storyFacts.labelMoments(unlabelled, usage) : new Map<string, StoryFacts>();
+      for (const m of unlabelled) m.facts = found.get(String(m._id));
+    }
+    // Story mode: the story leads, relevance to the brief follows; a moment not labelled yet counts as neutral (50).
+    const quality = (m: (typeof usable)[number]) => (storyModel ? (m.facts ? storyScore(m.facts, storyModel, { cut: false }) : 50) / 10 : 0);
     const scored = usable
-      .map((m) => ({ m, score: (qv.length && m.embedding?.length ? cosine(qv, m.embedding) * 10 : 3) * 0.55 + m.standalone * 0.3 + m.intensity * 0.15 }))
+      .map((m) => {
+        const relevance = qv.length && m.embedding?.length ? cosine(qv, m.embedding) * 10 : 3;
+        return { m, score: storyModel ? quality(m) * 0.7 + relevance * 0.3 : relevance * 0.55 + m.standalone * 0.3 + m.intensity * 0.15 };
+      })
       .sort((a, b) => b.score - a.score);
 
     const doNotRepeatBase = await this.doNotRepeat(campaign.channelId);
@@ -229,7 +248,7 @@ export class ComposerService {
           const groupRefs = new Map([...momentRefs].filter(([, m]) => g.some((x) => x.m === m)));
           return this.ai.generateJson({
             task: `director:${campaignId}:r${rounds}g${gi + 1}`,
-            system: DIRECTOR_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? longDirector(s.finalMinSec!, s.finalMaxSec!) : ''),
+            system: DIRECTOR_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? longDirector(s.finalMinSec!, s.finalMaxSec!) : '') + (storyModel ? STORY_DIRECTOR : ''),
             user: buildDirectorUser({
               brief: campaign.brief,
               targetReels: remaining,
@@ -240,7 +259,7 @@ export class ComposerService {
               allowCrossVideo: s.allowCrossVideo,
               research: researchText,
               doNotRepeat,
-              material: this.materialText(materials, groupRefs, keyByYt, used, long ? contextSecFor(s.maxSec) : 0),
+              material: this.materialText(materials, groupRefs, keyByYt, used, long ? contextSecFor(s.maxSec) : 0, storyModel),
               requestCount: Math.max(2, Math.round((requestCount * g.length) / picked.length)),
             }),
             schema: DirectorSchema,
@@ -266,13 +285,16 @@ export class ComposerService {
       );
 
       // ---- critic, then one revision pass for fixable ideas ----
-      await this.critique(campaign, cands.filter((c) => c.asm.ok), usage);
-      const material = this.materialText(materials, momentRefs, keyByYt, used, long ? contextSecFor(s.maxSec) : 0);
+      const whole = cands.filter((c) => c.asm.ok);
+      await Promise.all([this.critique(campaign, whole, usage), this.labelStories(whole, storyModel, usage)]);
+      const material = this.materialText(materials, momentRefs, keyByYt, used, long ? contextSecFor(s.maxSec) : 0, storyModel);
       const toRevise = cands.filter(
         (c) =>
           !c.asm.ok ||
           c.review?.verdict === 'revise' ||
-          (c.review && c.review.verdict === 'keep' && !passesBar(c.review, this.keepBar(campaign))) ||
+          (c.review && c.review.verdict === 'keep' && !this.clears(c, campaign)) ||
+          // story mode: a true story the critic dropped gets its fix before it is judged on the story gate
+          (c.review?.verdict === 'drop' && isOwnStory(c.facts) && c.review.safety >= 6) ||
           // a strong, safe idea the critic dropped gets one more try (see worthSecondLook)
           (!c.revised && c.review && worthSecondLook(c.review, this.keepBar(campaign))),
       );
@@ -281,7 +303,7 @@ export class ComposerService {
         try {
           const revised = await this.ai.generateJson({
             task: `revise:${campaignId}:r${rounds}`,
-            system: REVISION_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? longDirector(s.finalMinSec!, s.finalMaxSec!) : ''),
+            system: REVISION_SYSTEM + (relaxed ? RELAXED_DIRECTOR : '') + (long ? longDirector(s.finalMinSec!, s.finalMaxSec!) : '') + (storyModel ? STORY_DIRECTOR : ''),
             user: buildRevisionUser({
               header: [
                 `Campaign brief: "${campaign.brief}"`,
@@ -306,11 +328,13 @@ export class ComposerService {
             c.momentIds = plan.momentIds.map((id) => momentRefs.get(id)?._id).filter(Boolean) as Types.ObjectId[];
             c.review = undefined;
             c.overall = undefined;
+            c.facts = undefined;
+            c.story = undefined;
             c.revised = true;
             c.lastErrors = c.asm.errors;
             if (c.asm.ok) changed.push(c);
           }
-          await this.critique(campaign, changed, usage);
+          await Promise.all([this.critique(campaign, changed, usage), this.labelStories(changed, storyModel, usage)]);
         } catch (err) {
           await this.orchestrator.log(campaignId, 'warn', `Revision failed, keeping first-pass results: ${errMsg(err)}`);
         }
@@ -399,7 +423,8 @@ export class ComposerService {
         durationSec: c.asm.duration,
         words: c.asm.words,
         scores,
-        critique: { verdict: c.review!.verdict, issues: c.review!.issues, revised: c.revised },
+        critique: { verdict: c.review!.verdict, issues: c.review!.issues, revised: c.revised, ...(isOwnStory(c.facts) ? { story: true } : {}) },
+        ...(c.facts ? { facts: c.facts, factsVersion: FACTS_VERSION, storyScore: c.story } : {}),
         packaging: {
           headline: pack?.headline || truncate(c.plan.concept, 34),
           title: stripBrandPrefix(pack?.title) || truncate(c.plan.concept, 70),
@@ -512,7 +537,7 @@ export class ComposerService {
     );
     const res = await this.ai.generateJson({
       task: `critic:${campaign._id}`,
-      system: CRITIC_SYSTEM + (campaign.settings?.relaxed ? RELAXED_CRITIC : '') + (typeof campaign.settings?.finalMaxSec === 'number' ? longCritic(campaign.settings.finalMinSec ?? 0, campaign.settings.finalMaxSec) : ''),
+      system: CRITIC_SYSTEM + (campaign.settings?.relaxed ? RELAXED_CRITIC : '') + (typeof campaign.settings?.finalMaxSec === 'number' ? longCritic(campaign.settings.finalMinSec ?? 0, campaign.settings.finalMaxSec) : '') + (this.storyFacts.enabled ? STORY_CRITIC : ''),
       user: buildCriticUser(campaign.brief, blocks),
       schema: CriticSchema,
       schemaName: 'reel_reviews',
@@ -524,6 +549,24 @@ export class ComposerService {
       c.review = r;
       c.overall = overallScore(r);
     }
+  }
+
+  /** Story mode: the facts and points of each cut. Nothing is set when it is off or the labelling failed. */
+  private async labelStories(cands: Candidate[], model: StoryModel | null, usage: UsageSink) {
+    if (!model || !cands.length) return;
+    const facts = await this.storyFacts.label(cands.map((c) => ({ id: c.ref, firstSentence: c.plan.hookText, text: c.asm.clips.map((x) => x.text).join(' … ') })), usage);
+    for (const c of cands) {
+      const f = facts.get(c.ref);
+      if (!f) continue;
+      c.facts = f;
+      c.story = storyScore(f, model);
+    }
+  }
+
+  /** Good enough to make: a true story of his only has to be whole and safe; everything else still has to clear the critic's bar. */
+  private clears(c: Candidate, campaign: { origin?: string }): boolean {
+    if (!c.review) return false;
+    return isOwnStory(c.facts) ? passesStoryGate(c.review) : c.review.verdict !== 'drop' && passesBar(c.review, this.keepBar(campaign));
   }
 
   private revisionItem(c: Candidate): string {
@@ -558,7 +601,7 @@ export class ComposerService {
     };
 
     const reviewed = cands.filter((c) => c.asm.ok && c.review && c.review.verdict !== 'drop');
-    let pool = reviewed.filter((c) => passesBar(c.review!, this.keepBar(campaign)));
+    let pool = cands.filter((c) => c.asm.ok && this.clears(c, campaign));
     if (!chosen.length && pool.length < Math.min(2, need)) {
       // Borderline tier — only to avoid an empty campaign, never below a solid floor.
       const borderline = reviewed.filter(
@@ -573,7 +616,8 @@ export class ComposerService {
       else if (c.review.verdict === 'drop') drop(c, `Critic dropped it (${this.weakness(c)}): ${c.review.issues[0] ?? 'weak material'}`);
       else drop(c, `Below the quality bar (${this.weakness(c)})`);
     }
-    pool.sort((a, b) => (b.overall ?? 0) - (a.overall ?? 0));
+    // story mode: best story first; the critic's overall only breaks ties
+    pool.sort((a, b) => (b.story ?? 0) - (a.story ?? 0) || (b.overall ?? 0) - (a.overall ?? 0));
 
     // Semantic memory of earlier reels (same story told in another episode).
     let library: Array<{ embedding: number[]; headline: string }> = [];
@@ -640,7 +684,7 @@ export class ComposerService {
           continue;
         }
       }
-      c.outcome = { status: 'kept', reason: `Cleared the bar (score ${c.overall})` };
+      c.outcome = { status: 'kept', reason: c.story !== undefined ? `Kept: story ${c.story} (${c.facts!.kind}), critic ${c.overall}` : `Cleared the bar (score ${c.overall})` };
       picked.push(c);
       perVideo.set(mainYt, (perVideo.get(mainYt) ?? 0) + 1);
     }
@@ -769,11 +813,13 @@ export class ComposerService {
   /** Per video: mined moments + merged transcript windows around them, plus already-used ranges as line ids. */
   private materialText(
     materials: Map<string, Material>,
-    momentRefs: Map<string, { youtubeId: string; startLine: number; endLine: number; type: string; standalone: number; intensity: number; title: string; summary: string; hookLines: number[]; payoffLine: number; contextNeeded?: string | null }>,
+    momentRefs: Map<string, { youtubeId: string; startLine: number; endLine: number; type: string; standalone: number; intensity: number; title: string; summary: string; hookLines: number[]; payoffLine: number; contextNeeded?: string | null; facts?: StoryFacts }>,
     keyByYt: Map<string, string>,
     used: UsedRanges,
     /** Long format: also show this many seconds of transcript on each side of a moment, so a story that continues past it can be built whole. */
     contextSec = 0,
+    /** Story mode: each labelled moment shows its story score. */
+    storyModel: StoryModel | null = null,
   ): string {
     const out: string[] = [];
     for (const [key, m] of materials) {
@@ -795,7 +841,7 @@ export class ComposerService {
       out.push('Mined moments:');
       for (const [mid, mo] of mine) {
         out.push(
-          `- ${mid} [${mo.type} · standalone ${mo.standalone}/10 · intensity ${mo.intensity}/10] L${pad(mo.startLine)}–L${pad(mo.endLine)} "${mo.title}": ${mo.summary}` +
+          `- ${mid} [${storyModel && mo.facts ? `STORY ${storyScore(mo.facts, storyModel, { cut: false })}/100 · ` : ''}${mo.type} · standalone ${mo.standalone}/10 · intensity ${mo.intensity}/10] L${pad(mo.startLine)}–L${pad(mo.endLine)} "${mo.title}": ${mo.summary}` +
             ` | hooks: ${mo.hookLines.map((h) => `L${pad(h)}`).join(', ') || '—'} | payoff: L${pad(mo.payoffLine)}` +
             (mo.contextNeeded ? ` | context needed: ${mo.contextNeeded}` : ''),
         );

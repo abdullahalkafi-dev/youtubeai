@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
+import type { StoryFacts } from '../../publishing/story-score';
 
 export const MOMENT_TYPES = [
   'story',
@@ -38,6 +39,9 @@ export class ReelMoment {
   @Prop() standalone: number;
   @Prop() intensity: number;
   @Prop() contextNeeded?: string;
+  /** What the passage is, as plain facts (publishing/story-score.ts); standalone/intensity above do not predict views. */
+  @Prop({ type: Object }) facts?: StoryFacts;
+  @Prop() factsVersion?: string;
   @Prop({ type: [String], default: [] }) entityNames: string[];
   @Prop({ type: [String], default: [], index: true }) entitySlugs: string[];
   @Prop({ type: [String], default: [] }) themes: string[];

@@ -18,6 +18,8 @@ import { bankBrief, entityOf, FRESH_LANE_REELS, freshBrief, isSourceable, LaneVi
 import { freeDiskGb } from './media';
 import { nyDate } from '../common/time';
 import { matchTrend, SignalsService } from './signals.service';
+import { StoryFactsService } from './story-facts.service';
+import { isStrongMoment } from '../publishing/story-score';
 import { campaignLength, momentsPerReelFor } from './reel-length';
 
 const UPLOAD_CHECK_EVERY_MS = 45 * 60_000;
@@ -50,6 +52,7 @@ export class LanesService {
     private readonly runner: CampaignRunnerService,
     private readonly queues: QueueService,
     private readonly signals: SignalsService,
+    private readonly story: StoryFactsService,
   ) {}
 
   /** The channel's public long videos with what we know about their analysis and footage. */
@@ -74,6 +77,7 @@ export class LanesService {
       },
     ]);
     const byYt = new Map(stats.map((s) => [s._id, s]));
+    if (this.story.enabled) await this.countStories(channelId, byYt);
     // who each video is about, and how much of the channel's own last-3-day traffic that person has (demand the reels should follow)
     let entities: Array<{ key: string; names: string[] }> = [];
     let trends: Awaited<ReturnType<SignalsService['trends']>> = [];
@@ -103,6 +107,18 @@ export class LanesService {
         trend: entity && trends.length ? matchTrend({ keywords: [], entity }, trends).match : 0,
       };
     });
+  }
+
+  /**
+   * Story mode: a video's strong moments are its unused true stories (story-score.ts), not the miner's taste marks: of the 822 moments those
+   * marks called strong, 461 were talk. A video whose moments are not labelled yet keeps the old count.
+   */
+  private async countStories(channelId: Types.ObjectId, byYt: Map<string, { _id: string; strong: number; used: number }>) {
+    const model = await this.story.model(channelId);
+    const rows = await this.moments.find({ channelId, promptVersion: MINING_VERSION, status: 'unused', facts: { $exists: true } }).select('youtubeId facts').lean();
+    const strong = new Map<string, number>();
+    for (const m of rows) strong.set(m.youtubeId, (strong.get(m.youtubeId) ?? 0) + (m.facts && isStrongMoment(m.facts, model) ? 1 : 0));
+    for (const [yt, n] of strong) byYt.set(yt, { _id: yt, used: byYt.get(yt)?.used ?? 0, strong: n });
   }
 
   /**

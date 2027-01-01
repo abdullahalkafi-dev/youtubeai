@@ -24,6 +24,10 @@ export class ReelPostMetric {
   @Prop() subscribersGained?: number;
   @Prop() impressions?: number;
   @Prop() ctr?: number;
+  /** The numbers that decide a reel (Jan 1 2027 audit): who leaves in 3 s, who is still there at 10 s, who follows. */
+  @Prop() skipPct?: number;
+  @Prop() hold10Pct?: number;
+  @Prop() follows?: number;
   @Prop({ default: false }) provisional: boolean;
   @Prop() source: string;
   @Prop() definition?: string;

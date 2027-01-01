@@ -49,6 +49,12 @@ export interface NormalizedMetrics {
   subscribersGained?: number;
   impressions?: number;
   ctr?: number;
+  /** Share of viewers (%) who left in the first 3 seconds (Instagram). */
+  skipPct?: number;
+  /** Share of viewers (%) still watching at 10 seconds (Facebook). */
+  hold10Pct?: number;
+  /** People who followed from this post (Facebook's estimate). */
+  follows?: number;
 }
 
 export interface MetricSample extends NormalizedMetrics {

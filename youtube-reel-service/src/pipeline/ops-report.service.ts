@@ -141,7 +141,9 @@ export class OpsReportService {
     }).length;
 
     const empty = camps.filter((c) => !reelsBy.get(String(c._id)));
+    const story = ((await db.collection('reel_settings').findOne({ key: `story-health:${channelId}` })) as any)?.value ?? null;
     const body: OpsReportBody = {
+      story,
       target: this.cfg.REEL_DAILY_REELS,
       made,
       run: {

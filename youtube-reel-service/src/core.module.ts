@@ -27,6 +27,7 @@ import { LanesService } from './pipeline/lanes.service';
 import { OpsReportService } from './pipeline/ops-report.service';
 import { AlertService } from './pipeline/alert.service';
 import { PillarService } from './pipeline/pillars.service';
+import { StoryFactsService } from './pipeline/story-facts.service';
 import { SignalsService } from './pipeline/signals.service';
 import { GoogleTokenProvider } from './publishing/google-token.provider';
 import { MetricsService } from './publishing/metrics.service';
@@ -67,6 +68,7 @@ const providers = [
   PillarService,
   SignalsService,
   LanesService,
+  StoryFactsService,
   DailyService,
   OpsReportService,
   AlertService,

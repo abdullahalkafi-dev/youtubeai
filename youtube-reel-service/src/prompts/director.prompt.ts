@@ -87,6 +87,25 @@ NEW-VIDEO MODE (these reels come from the host's newest videos; the story is cur
 - Do not return fewer ideas because the openings are plain: return the strongest ones the material allows.
 - Everything about accuracy is unchanged: no unproven accusation stated as fact, no splice that changes what he meant.`;
 
+/**
+ * Added to the director's system prompt in story mode (Jan 1 2027 audit of 212 reels, facts labelled without seeing the views). It corrects two older
+ * rules: a background line may open a reel (hits 19-24%), and what hurts most is advice to the viewer (1% hits against 17%).
+ */
+export const STORY_DIRECTOR = `
+
+STORY MODE (measured on 212 of this channel's reels on three platforms; this section wins over anything above that disagrees with it):
+- Make reels of things that HAPPENED TO THE HOST or that he saw himself. His own incidents became hits 21% of the time, his own life inside 13%, opinion,
+  advice and news talk 3%.
+- No lecture. Reels that spend time telling the viewer what to do or learn became hits 1% of the time, the others 17%. When a story turns into a lesson,
+  end the reel on what happened, before the lesson.
+- Everyday physical detail lifts a story: food, the toilet, washing, cold, sleep, clothes, the cell. Keep those lines; never cut them as "filler".
+- A named place in the first two sentences helps more than anything else measured (1.4x normal views). If the story names the prison, the city or the street,
+  start where that line is, or join it in.
+- First line: something that happened, or who and where he was. Both work. Never a claim, a lesson, a question or advice (hits 5%).
+- Tell how it ended. A reel that stops before the outcome is known does worse.
+- Each mined moment shows a STORY score made from these facts and this channel's real views. Prefer the high ones; standalone and intensity do not predict views.
+- If only talk is left in the material, return fewer reels.`;
+
 export const ClipPlanSchema = z.object({
   video: z.string().describe('Video key, e.g. "V1".'),
   startLine: z.number().int(),

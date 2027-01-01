@@ -83,6 +83,25 @@ export function passesBar(r: CriticReview, minOverall = 70): boolean {
 }
 
 /**
+ * The bar for the host's own true stories: is the cut understandable, whole and safe? The critic's taste scores (hook, payoff, retention,
+ * overall) are not asked: over 209 posted reels none of them had any relation to views, and in December they threw away 141 of 218 ideas.
+ */
+export function passesStoryGate(r: Pick<CriticReview, 'clarity' | 'flow' | 'ending' | 'safety'>): boolean {
+  return r.safety >= 7 && Math.min(r.clarity, r.flow, r.ending) >= 5;
+}
+
+/** Added to the critic's system prompt in story mode: judge whether the cut works, not whether the topic is exciting. */
+export const STORY_CRITIC = `
+
+STORY MODE (this section wins over anything above that disagrees with it):
+- Your hook, payoff and retention scores are only notes: measured on 209 of this channel's reels they had no relation to views. What counts is clarity,
+  flow, ending and safety. Spend your attention there and make every fix concrete.
+- A quiet or ordinary first line from the host's own life ("It was four o'clock in the morning and they told me to pack my stuff") is fine. It is a fault only
+  when a stranger cannot understand it. An opening that is a claim, a lesson or advice IS a fault: suggest a line of the story to open on.
+- verdict "drop" is only for: unsafe, misleading splice, impossible to follow, no story at all, or a lecture. A true story with a fixable problem is "revise".
+- If a story spends its last part on a lesson to the viewer, suggest cutting the lesson and ending on what happened.`;
+
+/**
  * An idea the critic marked "drop" although its score is above the bar and it is safe: the critic judges as a cold scroller and
  * often says "generic" about a passage that has a clear lesson (measured: 7 of 19 dropped ideas scored 66-72). Such an idea gets ONE
  * revision pass (a sharper hook or a different cut) before it is thrown away. Unsafe or low-scoring ideas are never given one.

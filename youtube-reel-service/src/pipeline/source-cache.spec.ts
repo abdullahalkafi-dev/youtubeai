@@ -20,7 +20,9 @@ describe('source videos leaving the server', () => {
     expect(videosToEvict(list(12, false), base)).toEqual([]);
   });
 
-  it('storage down and the cache 50% over the cap: the disk comes first', () => expect(videosToEvict(list(16, false), base).length).toBeGreaterThan(0));
+  it('50% over the cap is not an emergency: nothing leaves without a copy (Dec 31 2026: 19 videos did)', () => expect(videosToEvict(list(16, false), base)).toEqual([]));
+
+  it('storage down and the cache at twice the cap: the disk comes first', () => expect(videosToEvict(list(21, false), base).length).toBeGreaterThan(0));
 
   it('without shared storage it works as before', () => expect(videosToEvict(list(12, false), { ...base, storageOn: false })).toEqual(['v0', 'v1', 'v2', 'v3']));
 

@@ -86,6 +86,11 @@ const EnvSchema = z.object({
    * and the posting plan stops counting the age of the source video.
    */
   REEL_HOT_MODE: bool(true),
+  /**
+   * Story score (publishing/story-score.ts, Jan 1 2027): reels are chosen by facts about the story with points learned from real views; the critic only
+   * rejects what is broken or unsafe. Off (false): moments, cuts and posts are ranked exactly as before.
+   */
+  REEL_STORY_MODE: bool(true),
   REEL_MAX_SOURCES_PER_CAMPAIGN: int(10),
   REEL_TOKEN_BUDGET: int(3_000_000),
   REEL_RANGE_COOLDOWN_DAYS: int(120),

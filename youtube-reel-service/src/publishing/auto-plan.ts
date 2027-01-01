@@ -170,13 +170,13 @@ export function freeSlots(input: { date: string; now: Date; slots: string[]; ext
  * traffic share for the person, how fast the source video is growing, how concrete the story is, and repeats (same source video in the
  * last 3 days, same person in the last 7). Naming a person no longer adds points by itself (Nov 13: 1,396 vs 1,273 median).
  */
-export function appeal(r: Pick<PlanReel, 'score' | 'demand' | 'sourceVelocity' | 'concrete' | 'recentSourceUses' | 'lift' | 'recentPersonUses'>): number {
+export function appeal(r: Pick<PlanReel, 'score' | 'demand' | 'sourceVelocity' | 'concrete' | 'recentSourceUses' | 'lift' | 'recentPersonUses' | 'story'>): number {
+  const ranked = r.story !== undefined ? STORY_WEIGHT * (r.story - 50) : (r.lift ?? 0) + CONCRETE_WEIGHT * (r.concrete ?? 0);
   return (
-    SCORE_WEIGHT * r.score +
-    (r.lift ?? 0) +
+    (r.story !== undefined ? 0 : SCORE_WEIGHT * r.score) +
+    ranked +
     80 * Math.min(0.3, r.demand ?? 0) +
-    3 * Math.log1p(Math.max(0, r.sourceVelocity ?? 0)) +
-    CONCRETE_WEIGHT * (r.concrete ?? 0) -
+    3 * Math.log1p(Math.max(0, r.sourceVelocity ?? 0)) -
     REPEAT_PENALTY * Math.min(2, r.recentSourceUses ?? 0) -
     PERSON_PENALTY * personRelief(r.demand) * Math.min(3, r.recentPersonUses ?? 0)
   );
@@ -189,6 +189,8 @@ export function appeal(r: Pick<PlanReel, 'score' | 'demand' | 'sourceVelocity' |
  */
 export const personRelief = (demand?: number) => 1 - 0.75 * Math.min(1, Math.max(0, demand ?? 0) / 0.3);
 
+/** Ranking points per point of story score: the spread between a strong story (75) and a lecture (30) is 54 points, more than every other term. */
+export const STORY_WEIGHT = 1.2;
 /** The critic score only breaks ties (it does not predict views). */
 export const SCORE_WEIGHT = 0.1;
 /** Up to this many points for a reel about a concrete event (the Oct 30 audit: the 1,500-1,700 view reels were incidents, the 150-300 ones abstract lessons). */
@@ -251,6 +253,8 @@ export interface PlanReel {
   lift?: number;
   /** Posts about the same person in the last 7 days. */
   recentPersonUses?: number;
+  /** Story mode: the reel's story score (story-score.ts). When set it replaces the word-pattern lift and concreteness. */
+  story?: number;
   /** A commentary reel (see isCommentary): at most COMMENTARY_PER_DAY a day unless a slot would stay empty. */
   commentary?: boolean;
 }
@@ -367,12 +371,15 @@ export interface GateInput {
   preflightErrors: string[];
   hasActivePost: boolean;
   minScore: number;
+  /** Kept as a true story on the story gate (composer): the critic's taste score and verdict do not hold it back. */
+  story?: boolean;
 }
 
 /** Why a reel may not go out without a person looking at it (null = it may). */
 export function gateReason(g: GateInput): string | null {
   if (g.hasActivePost) return 'it already has a post';
   if (g.preflightErrors.length) return g.preflightErrors[0];
+  if (g.story) return null;
   if (g.verdict && g.verdict !== 'keep' && g.verdict !== 'ok' && g.verdict !== 'revise') return `the reviewer said "${g.verdict}"`;
   if (g.score === null || g.score < g.minScore) return `score ${g.score ?? '?'} is under ${g.minScore}`;
   return null;

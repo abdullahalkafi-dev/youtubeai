@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
+import type { StoryFacts } from '../../publishing/story-score';
 import { softDelete } from './soft-delete';
 
 export const REEL_STATUSES = ['queued', 'rendering', 'todo', 'posted', 'rejected', 'failed'] as const;
@@ -83,7 +84,11 @@ export class Reel {
   @Prop({ type: [Object], default: [], select: false }) words: ReelWord[];
 
   @Prop({ type: Object }) scores?: ReelScores;
-  @Prop({ type: Object }) critique?: { verdict: string; issues: string[]; revised: boolean };
+  @Prop({ type: Object }) critique?: { verdict: string; issues: string[]; revised: boolean; /** Kept as a true story although the critic's taste score was low (passesStoryGate). */ story?: boolean };
+  /** What the reel is, as plain facts, and the points it got when it was made (publishing/story-score.ts). */
+  @Prop({ type: Object }) facts?: StoryFacts;
+  @Prop() factsVersion?: string;
+  @Prop() storyScore?: number;
   @Prop({ type: Object }) packaging?: ReelPackaging;
 
   @Prop({ type: [String], default: [], index: true }) entitySlugs: string[];
