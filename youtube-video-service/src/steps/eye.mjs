@@ -37,12 +37,21 @@ export async function lookAtShots(job, pack, shots, all = shots) {
   const todo = [...new Map(shots.filter((a) => looked[a.id] === undefined).map((a) => [a.id, a])).values()].sort((a, b) => String(a.id).localeCompare(String(b.id)));
   const batches = []; for (let i = 0; i < todo.length; i += 20) batches.push(todo.slice(i, i + 20));
   const waiting = [];
-  const res = await pool(batches, 3, async (batch) => {
+  // the pictures are made one sheet after another, the questions about them go out together
+  const made = [];
+  for (const batch of batches) {
     const key = sha1(batch.map((a) => a.id).join()).slice(0, 10); const dir = mkdir(path.join(job.dir, 'eye', key));
     const sheets = await makeSheets(dir, batch.map((a, i) => ({ id: `e-${i + 1}`, file: path.relative(dir, a.file), seconds: a.seconds, source_title: '', hints: {} })), path.join(dir, 'q'));
-    if (!sheets.length) throw new Error('no sheet of the shots');
-    const answer = await ask(job, waiting, `eye-${key}`, { stage: 'eye', effort: 'low', maxTokens: 8000, system: EYE_SYSTEM, user: `Shots 1 to ${batch.length}.`, images: [{ path: sheets[0].jpg }] });
-    return answer && judged(batch, answer, all);
+    made.push({ batch, key, sheet: sheets[0] });
+  }
+  const res = await pool(made, 3, async ({ batch, key, sheet }) => {
+    if (!sheet) throw new Error('no picture of the shots could be made');
+    const answer = await ask(job, waiting, `eye-${key}`, { stage: 'eye', effort: 'low', maxTokens: 8000, system: EYE_SYSTEM, user: `Shots 1 to ${batch.length}.`, images: [{ path: sheet.jpg }] });
+    if (!answer) return null;
+    // only a shot that is on the sheet has been looked at; one without a picture stays unjudged
+    const verdict = judged(batch, answer, all);
+    batch.forEach((a, i) => { if (!sheet.ids.includes(`e-${i + 1}`)) delete verdict[a.id]; });
+    return verdict;
   });
   const cap = res.find((r) => /cost cap/.test(r?.error || '')); if (cap) throw new CapError(cap.error);
   const failed = res.find((r) => r?.error); if (failed) job.warn(`some shots were not looked at (${failed.error.slice(0, 160)})`);

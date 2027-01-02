@@ -90,14 +90,17 @@ const font = () => {
   return path.join(d, f).replace(/\\/g, '/').replace(/:/g, '\\:');
 };
 
-/** Contact sheets of the pieces, 20 to a picture. Returns [{name, jpg, text}] (text: the question, with an optional extra rule). */
+/** Contact sheets of the pieces, 20 to a picture. Returns [{name, jpg, ids, text}] (text: the question, with an optional extra rule). */
 export async function makeSheets(dir, open, out = path.join(dir, 'q'), extra = '') {
   fs.mkdirSync(out, { recursive: true }); const rows = path.join(dir, 'rows'); fs.mkdirSync(rows, { recursive: true });
   const fontfile = font();
-  await pool(open, 6, async (p) => {
+  // one thread for each decoder and few rows at once: the server's container runs out of threads otherwise, and ffmpeg then
+  // fails or hangs
+  await pool(open, 4, async (p) => {
     const row = path.join(rows, p.id + '.jpg'); if (fs.existsSync(row)) return;
-    const input = []; for (const at of [0.05, p.seconds / 2, Math.max(0, p.seconds - 0.15)]) input.push('-ss', at.toFixed(2), '-i', path.join(dir, p.file));
-    await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...input, '-filter_complex', `[0:v]scale=320:180,drawtext=fontfile='${fontfile}':text='${p.id.slice(2)}':fontsize=22:fontcolor=yellow:box=1:boxcolor=black[a];[1:v]scale=320:180[b];[2:v]scale=320:180,pad=326:180:0:0:magenta[c];[a][b][c]hstack=3`, '-frames:v', '1', row]);
+    const input = []; for (const at of [0.05, p.seconds / 2, Math.max(0, p.seconds - 0.15)]) input.push('-threads', '1', '-ss', at.toFixed(2), '-i', path.join(dir, p.file));
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-filter_complex_threads', '1', ...input, '-filter_complex', `[0:v]scale=320:180,drawtext=fontfile='${fontfile}':text='${p.id.slice(2)}':fontsize=22:fontcolor=yellow:box=1:boxcolor=black[a];[1:v]scale=320:180[b];[2:v]scale=320:180,pad=326:180:0:0:magenta[c];[a][b][c]hstack=3`, '-frames:v', '1', '-threads', '1', row];
+    for (let i = 0; i < 2; i++) { if ((await sh('ffmpeg', args, { timeoutMs: 60_000 })).code === 0) break; fs.rmSync(row, { force: true }); }
   });
   const sheets = [];
   for (let i = 0; i < open.length; i += PIECE.perSheet) {
@@ -109,7 +112,7 @@ export async function makeSheets(dir, open, out = path.join(dir, 'q'), extra = '
     const r = await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...part.flatMap((p) => ['-i', path.join(rows, p.id + '.jpg')]), ...sheet, '-frames:v', '1', '-q:v', '3', jpg]);
     if (r.code !== 0) { console.log('sheet failed', r.err.slice(-200)); continue; }
     const list = part.map((p) => `${p.id.slice(2)} | ${p.source_title.slice(0, 90)} | ${[...(p.hints.people || []), p.hints.shows].filter(Boolean).join('; ').slice(0, 120)}`).join('\n');
-    sheets.push({ name, jpg, text: `${PROMPT}${extra}${LIST}${list}\n` });
+    sheets.push({ name, jpg, ids: part.map((p) => p.id), text: `${PROMPT}${extra}${LIST}${list}\n` });
   }
   return sheets;
 }
