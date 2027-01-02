@@ -1,5 +1,5 @@
 // Footage for every name a script says (docs/auto-video/14). Order: the library on this disk, then our storage (the library's
-// own copy and the full videos downloaded earlier), and only then YouTube. What is found is cut into short shots, labelled by a model that sees pictures, and added to the library, so the next video
+// own copy and the full videos downloaded earlier, preferred), then YouTube. What is found is cut into short shots, labelled by a model that sees pictures, and added to the library, so the next video
 // that says the name finds it there. A passing mention counts. A failure never stops the video: it is a warning for the
 // developer, and the pictures fall back to general scenes.
 import fs from 'node:fs';
@@ -14,8 +14,8 @@ import { restorePack, storedList, heldMatches, cutStored } from '../held.mjs';
 
 // main: said this often, or in a title; want/passing: pieces enough for such a name; retry: days before a thin name is
 // searched again; stale: days before a main name gets newer footage
-// stored: this many videos in our storage for a name and YouTube is not searched (a stale name always is)
-export const COVER = { main: 3, want: 24, passing: 8, retry: 7, stale: 14, maxNames: 15, videos: 8, stored: 3, results: 8, parts: ['*20-50', '*90-115'], minSeconds: 30, maxSeconds: 3600, minFreeGb: 10 };
+// misses: a name that got too little this many times in a row rests like any other
+export const COVER = { main: 3, want: 24, passing: 8, retry: 7, stale: 14, maxNames: 15, videos: 8, misses: 2, results: 8, parts: ['*20-50', '*90-115'], minSeconds: 30, maxSeconds: 3600, minFreeGb: 10 };
 
 export const NAMES_SYSTEM = `You read a narration script for an American documentary channel and list who must be SEEN. When the narrator says a name, the
 viewer must see that person at that moment, even if the name comes once, in passing or as a comparison.
@@ -29,10 +29,12 @@ For each one:
 - "searches": 3 YouTube searches that find real footage of them (as fits who they are: news, interview, official music video, documentary).
 Answer with JSON only: {"people":[{"name":"","who":"","words":[""],"searches":[""]}]}`;
 
-export const PICK_SYSTEM = `You choose YouTube videos to take short shots of real people from. For each person pick up to ${COVER.videos} ids from their list that surely
-show THAT person (read who they are). Prefer videos marked "stored" (we hold them already), then their own official channel, TV news and interviews. Skip reaction videos, fan edits, compilations,
-lyric or audio-only videos, AI or animated videos, movie clips, songs that only carry their name, and other people who share the name. Pick none
-when none fits. Answer with JSON only: {"picks":{"<person's name>":["id"]}}`;
+export const PICK_SYSTEM = `You choose YouTube videos to take short shots of real people from. For each person pick ${COVER.videos} ids from their list, fewer only
+when fewer are any good. Good ones SHOW that person (read who they are): TV news about their arrest, case or career (it shows their mugshot, court or
+footage of them), their official music videos and performances, their own interviews. Videos marked "stored" cost nothing to use: take the good ones
+among them first, then add others. Skip videos where other people only talk about them (reaction, commentary, podcast clips about a feud), fan edits,
+compilations, lyric or audio-only videos, AI or animated videos, movie clips, songs that only carry their name, and other people who share the name.
+Answer with JSON only: {"picks":{"<person's name>":["id"]}}`;
 
 const personRule = (p) => `
 This sheet was fetched to show ${p.name} (${p.who}). When a piece clearly shows ${p.name} as its subject, list that name with a proof:
@@ -104,7 +106,6 @@ async function pickVideos(job, wanted, registry) {
     const seen = new Set(registry[p.name]?.videos || []); const found = new Map();
     // what we downloaded earlier comes first; a name due for newer footage still goes to YouTube
     for (const v of heldMatches(stored, p.name, calledBy(p.name))) if (!seen.has(v.id) && found.size < COVER.videos * 2) found.set(v.id, v);
-    if (p.why !== 'stale' && found.size >= COVER.stored) return { p, videos: [...found.values()] };
     const searches = p.why === 'stale' ? [`${p.name} news this week`] : p.searches.length ? p.searches : [`${p.name} news`, `${p.name} interview`];
     for (const q of searches) {
       for (const v of await search(q, COVER.results)) {
@@ -113,7 +114,7 @@ async function pickVideos(job, wanted, registry) {
         if (calledBy(p.name).some((w) => ` ${text} `.includes(` ${w} `) || text.replace(/ /g, '').includes(w.replace(/ /g, '')))) found.set(v.id, v);
       }
     }
-    return { p, videos: [...found.values()].slice(0, 20) };
+    return { p, videos: [...found.values()].slice(0, 30) };
   });
   if (lists.every((l) => l?.videos)) writeJson(cacheFile, lists);
   // a name whose search failed is not in the answer at all, so it is tried again next time
@@ -226,8 +227,11 @@ export async function coverNames(job, parsed, pack = mainPack()) {
   // remember the words of every name, and what was searched
   const after = heldPeople(pack); const today = new Date().toISOString().slice(0, 10);
   for (const p of people) {
-    const old = registry[p.name] || {}; const r = results.get(p.name); const searched = r && !r.short;
-    registry[p.name] = { name: p.name, who: p.who || old.who || '', words: [...new Set([...(old.words || []), ...p.words])], fetched: searched ? today : old.fetched || null, videos: [...new Set([...(old.videos || []), ...(searched ? r.videos : [])])] };
+    const old = registry[p.name] || {}; const r = results.get(p.name); const used = r && !r.short;
+    // too little came of it: the videos are spent, but the name does not rest until it has missed twice
+    const misses = !used ? old.misses || 0 : r.added >= COVER.passing || (after.get(p.name) || 0) >= COVER.passing ? 0 : (old.misses || 0) + 1;
+    const rested = used && (misses === 0 || misses >= COVER.misses);
+    registry[p.name] = { name: p.name, who: p.who || old.who || '', words: [...new Set([...(old.words || []), ...p.words])], misses, fetched: rested ? today : old.fetched || null, videos: [...new Set([...(old.videos || []), ...(used ? r.videos : [])])] };
     if (!after.get(p.name)) job.warn(`no footage of ${p.name}: general pictures will show while they are named`);
   }
   mkdir(pack); writeJson(registryFile, registry);

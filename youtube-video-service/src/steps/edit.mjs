@@ -91,7 +91,10 @@ export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = 
     // a big word comes with its word and stays only a moment
     if (o.kind === 'pop') { const at = s.start + (o.at || 0) + 0.06; text.push({ kind: 'pop', id: o.id || `o${i + 1}`, text: o.title, start: at, end: cutAtClip(at, Math.min(total, at + 1.1)) }); continue; }
     const from = s.start + 0.15; const len = o.kind === 'fact' ? EDIT.fact : o.kind === 'big' ? Math.max(1.8, s.end - s.start - 0.3) : Math.min(EDIT.tag, Math.max(1.8, s.end - s.start - 0.2)); // a tag names what is on screen: it leaves with its picture
-    text.push({ kind: o.kind, id: o.id || `o${i + 1}`, text: o.title, lines: o.lines, start: from, end: cutAtClip(from, Math.min(total, from + len)) });
+    // and it never sits over somebody else: another known person coming on ends it
+    const other = o.kind === 'tag' && place.slots.find((x) => x.start > s.start && x.start < from + len && (x.shot?.who || []).some((n) => !(s.shot?.who || []).includes(n)));
+    const end = other ? Math.max(from + 0.7, other.start - 0.05) : from + len;
+    text.push({ kind: o.kind, id: o.id || `o${i + 1}`, text: o.title, lines: o.lines, start: from, end: cutAtClip(from, Math.min(total, end)) });
   }
   return { shots, text: cleanText(text, total), sound, sections, total, funnel: { shots: shots.length, sound: sound.length, seconds: Math.round(total), soundShare: +(sound.reduce((n, s) => n + s.seconds, 0) / total).toFixed(3) } };
 }

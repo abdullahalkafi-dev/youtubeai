@@ -322,7 +322,7 @@ export async function placeBeats(job, parsed, voice, assets, sound = []) {
     const said = norm(s.text).split(' ');
     const heard = /\d/.test(pop) || norm(pop).split(' ').every((w) => said.includes(w));
     if (pop && heard && pop.length <= 18 && !s.jewel && s.start - lastPop >= 5 && s.start - (popped.get(pop) ?? -99) >= 60 && overlays.at(-1)?.slot !== id) { lastPop = s.start; popped.set(pop, s.start); overlays.push({ slot: id, kind: 'pop', title: pop, lines: [], at: +Math.max(0, s.popAt - s.start).toFixed(3) }); }
-    return { id, start: s.start, end: s.end, text: s.text, unit: s.unit, section: s.section, jewel: s.jewel, in: s.in, score: null, why: '', spare: [], shot: { key: a.id, file: a.file, a: 0, b: a.seconds, len: a.seconds, videoId: youtubeId(a.source_url) || a.source_url || '', channel: a.channel || '', title: a.source_title || '', shows: a.desc, setting: a.tags[0] || '', quality: a.quality, people: a.people.length ? 'identifiable' : 'none', crop: a.crop || null, main: false } };
+    return { id, start: s.start, end: s.end, text: s.text, unit: s.unit, section: s.section, jewel: s.jewel, in: s.in, score: null, why: '', spare: [], shot: { key: a.id, file: a.file, a: 0, b: a.seconds, len: a.seconds, videoId: youtubeId(a.source_url) || a.source_url || '', channel: a.channel || '', title: a.source_title || '', shows: a.desc, setting: a.tags[0] || '', quality: a.quality, people: a.people.length ? 'identifiable' : 'none', who: a.people.map((p) => p.name), crop: a.crop || null, main: false } };
   });
   const sec = out.map((s) => s.end - s.start).sort((a, b) => a - b);
   const clips = out.filter((s) => usable.find((a) => a.id === s.shot.key)?.kind === 'clip').length;
