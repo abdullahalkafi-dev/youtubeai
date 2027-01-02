@@ -3,7 +3,7 @@
 // removed and a bad picture is swapped for its spare, then only the changed pieces are made again.
 import fs from 'node:fs';
 import path from 'node:path';
-import { sh, writeJson, rel, pool, sha1, askJson } from '../lib.mjs';
+import { sh, readJson, writeJson, rel, pool, sha1, askJson } from '../lib.mjs';
 import { buildAss } from '../render/ass.mjs';
 import { layWav } from '../render/wav.mjs';
 import { credits } from './edit.mjs';
@@ -15,10 +15,17 @@ export const SFX_DB = { hit: -9, whoosh: -17, riser: -18, door: -17 };
 // The bed's level under the voice, set by plain signal level (what is heard, deep bass included) and not by a loudness meter.
 // The compressor closes the holes inside a track, so music is there the whole way. TRIM = a track that carries more in the voice's range.
 const BED_DB = Number(process.env.MUSIC_DB || -16);
-const BED_TRIM = { '4-aftermath': -2 };
+const BED_TRIM = { '4-aftermath': -4 };
 const EVEN = 'acompressor=threshold=-32dB:ratio=4:attack=30:release=500';
 const XFADE = 1;
 const ff = (args, timeoutMs = 20 * 60_000) => sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', ...args], { timeoutMs });
+// VIDEO_ENCODER=h264_nvenc: a graphics card does the encoding (a developer PC); the server uses libx264
+const NVENC = process.env.VIDEO_ENCODER === 'h264_nvenc';
+const PIECE_CODEC = NVENC ? ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '16', '-b:v', '0'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-threads', '2'];
+const FINAL_CODEC = NVENC ? ['-c:v', 'h264_nvenc', '-preset', 'p6', '-rc', 'vbr', '-cq', '23', '-b:v', '0'] : ['-c:v', 'libx264', '-preset', 'medium', '-crf', '19'];
+/** A path inside a filter: drive letters and backslashes would be read as filter syntax. */
+const inFilter = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
+const assFilter = (ass) => `ass='${inFilter(ass)}'` + (process.env.FONTS_DIR ? `:fontsdir='${inFilter(process.env.FONTS_DIR)}'` : '');
 
 /** Narration (cleaned, compressed), each clip's own sound at the same loudness, and quiet music that fades out while a clip speaks. */
 export function audioArgs(narration, sounds, seconds, music, out, effects = []) {
@@ -36,7 +43,9 @@ export function audioArgs(narration, sounds, seconds, music, out, effects = []) 
   if (music) {
     const dip = sounds.map((s) => `clip(min((t-${(s.at - 0.7).toFixed(2)})/0.7\\,(${(s.at + s.seconds + 0.9).toFixed(2)}-t)/0.9)\\,0\\,1)`).join('+');
     f.push(`[${sounds.length + 1}:a]aresample=48000,aformat=channel_layouts=stereo,volume='1-min(1\\,${dip || 0})':eval=frame,afade=t=in:d=1.5,afade=t=out:st=${Math.max(0, seconds - 2.5).toFixed(2)}:d=2.5[m]`);
-    mix.push('[m]');
+    // MUSIC_DUCK (a ratio, e.g. 2): the bed sinks while the narrator talks and comes up again in the pauses
+    const duck = Number(process.env.MUSIC_DUCK || 0);
+    if (duck > 1) { f.push('[n]asplit=2[nv][key]', `[m][key]sidechaincompress=threshold=0.02:ratio=${duck}:attack=80:release=700[md]`); mix[0] = '[nv]'; mix.push('[md]'); } else mix.push('[m]');
   }
   effects.forEach((e, i) => {
     const ms = Math.max(0, Math.round(e.at * 1000));
@@ -83,15 +92,17 @@ async function levelBed(file, out) {
 }
 
 /** One music track for the whole video: the mood changes every two sections, one track crossing into the next. null = no music at all. */
-export async function musicTrack(timeline, total, out) {
+export async function musicTrack(timeline, total, out, map = null) {
   const own = process.env.MUSIC_FILE;
   const dir = path.join(SOUNDS, 'music');
   const beds = own ? [own].filter((f) => fs.existsSync(f)) : fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.wav')).sort().map((f) => path.join(dir, f)) : [];
-  if (!beds.length) return null;
-  const starts = timeline.items.filter((i) => i.t === 'section').map((s) => s.at);
+  if (!beds.length && !map) return null;
+  // map (music.json of the job): { "main": "hurricanda.mp3", "sections": { "7": "4-aftermath.wav" } }, names inside the music folder
+  const named = (n) => { const f = path.isAbsolute(n) ? n : path.join(dir, n); if (!fs.existsSync(f)) throw new Error('music file missing: ' + f); return f; };
+  const marks = timeline.items.filter((i) => i.t === 'section'); const starts = marks.map((s) => s.at);
   const parts = [];
-  starts.forEach((at, i) => { const bed = beds[Math.floor(i / 2) % beds.length]; const from = i ? at : 0; if (parts.at(-1)?.bed === bed) return; if (parts.length) parts.at(-1).to = from; parts.push({ bed, from, to: total }); });
-  if (!parts.length) parts.push({ bed: beds[0], from: 0, to: total });
+  starts.forEach((at, i) => { const bed = map ? named(map.sections?.[marks[i].n] || map.main) : beds[Math.floor(i / 2) % beds.length]; const from = i ? at : 0; if (parts.at(-1)?.bed === bed) return; if (parts.length) parts.at(-1).to = from; parts.push({ bed, from, to: total }); });
+  if (!parts.length) parts.push({ bed: map ? named(map.main) : beds[0], from: 0, to: total });
   const ready = new Map();
   for (const bed of new Set(parts.map((p) => p.bed))) ready.set(bed, await levelBed(bed, `${out}.${ready.size}.wav`));
   const args = parts.flatMap((p, i) => ['-stream_loop', '-1', '-t', (p.to - p.from + (i < parts.length - 1 ? XFADE : 0)).toFixed(3), '-i', ready.get(p.bed).file]);
@@ -105,7 +116,7 @@ export async function musicTrack(timeline, total, out) {
 }
 
 /** Filter for one shot. size = the source's {w,h}. A narrow picture sits on a blurred copy of itself instead of being cut apart. */
-export function shotFilter(dur, { crop = null, size = { w: 1280, h: 720 }, still = false, sound = false } = {}) {
+export function shotFilter(dur, { crop = null, size = { w: 1280, h: 720 }, still = false, sound = false, move = '' } = {}) {
   const c = { top: 0, bottom: 0, left: 0, right: 0, ...(crop || {}) };
   const w = size.w * (1 - c.left - c.right), h = size.h * (1 - c.top - c.bottom);
   const cut = c.top || c.bottom || c.left || c.right ? `crop=trunc(iw*${(1 - c.left - c.right).toFixed(3)}/2)*2:trunc(ih*${(1 - c.top - c.bottom).toFixed(3)}/2)*2:trunc(iw*${c.left}/2)*2:trunc(ih*${c.top}/2)*2,` : '';
@@ -115,8 +126,26 @@ export function shotFilter(dur, { crop = null, size = { w: 1280, h: 720 }, still
   if (w / h < 1.5) return `${cut}split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,gblur=sigma=14,eq=brightness=-0.18,scale=1920:1080[bg];[b]scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${end}`;
   const fill = `${cut}scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080`;
   // a photo gets a slow push-in (made at double size, so it does not shake); real footage already moves
-  if (still) return `${fill},fps=${FPS},scale=3840:2160,zoompan=z='1+0.07*on/${Math.max(1, Math.round(dur * FPS))}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=${FPS}${end}`;
+  const n = Math.max(1, Math.round(dur * FPS));
+  // SHOT_MOVES: every muted shot gets a camera move of its own, so the screen is never at rest
+  if (move && MOVES[move]) { const [z, x] = MOVES[move](n); return `${fill},fps=${FPS},scale=2880:1620,zoompan=z='${z}':x='${x}':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=${FPS}${end}`; }
+  if (still) return `${fill},fps=${FPS},scale=3840:2160,zoompan=z='1+0.07*on/${n}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=${FPS}${end}`;
   return fill + end;
+}
+
+const MID = 'iw/2-(iw/zoom/2)';
+/** name -> [zoom, x] as zoompan expressions over n frames. "hit" lands hard on a name or a big word. */
+export const MOVES = {
+  push: (n) => [`1.01+0.08*on/${n}`, MID],
+  pull: (n) => [`1.11-0.08*on/${n}`, MID],
+  left: (n) => ['1.09', `(iw-iw/zoom)*(1-on/${n})`],
+  right: (n) => ['1.09', `(iw-iw/zoom)*on/${n}`],
+  hit: (n) => [`1.20-0.16*min(1,on/6)+0.04*on/${n}`, MID],
+};
+const CYCLE = ['push', 'right', 'pull', 'left'];
+/** A hit where a tag or a big word lands on the shot, else the moves take turns. */
+export function movesFor(shots, text = []) {
+  return shots.map((s, i) => (s.sound ? '' : text.some((t) => (t.kind === 'tag' || t.kind === 'pop') && t.start >= s.start - 0.01 && t.start < s.end - 0.3) ? 'hit' : CYCLE[i % CYCLE.length]));
 }
 
 const sizes = new Map();
@@ -164,13 +193,13 @@ async function edgeCuts(shots) {
 
 async function makePieces(job, shots, dir) {
   let done = 0;
-  const res = await pool(shots, 2, async (s, i) => {
-    const out = path.join(dir, `p-${sha1(JSON.stringify([s.file, s.in, s.frames, s.crop || null, !!s.sound, 'v3']))}.mp4`);
+  const res = await pool(shots, Number(process.env.RENDER_JOBS || 2), async (s, i) => {
+    const out = path.join(dir, `p-${sha1(JSON.stringify([s.file, s.in, s.frames, s.crop || null, !!s.sound, s.move || '', NVENC ? 'n1' : 'v3']))}.mp4`);
     if (!fs.existsSync(out)) {
       const dur = s.frames / FPS;
       const fz = s.sound ? null : await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-nostats', '-ss', String(s.in), '-t', dur.toFixed(3), '-i', s.file, '-an', '-vf', `scale=240:-2,freezedetect=n=0.002:d=${Math.max(0.8, dur * 0.7).toFixed(2)}`, '-f', 'null', '-'], { timeoutMs: 120_000 });
       const still = !!fz && /freeze_start/.test(fz.err);
-      const r = await ff(['-ss', String(s.in), '-t', (dur + 0.1).toFixed(3), '-i', s.file, '-filter_complex', shotFilter(dur, { crop: s.crop, size: await sizeOf(s.file), still, sound: s.sound }), '-an', '-frames:v', String(s.frames), '-r', String(FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-g', '30', '-video_track_timescale', '15360', '-threads', '2', out + '.tmp.mp4']);
+      const r = await ff(['-ss', String(s.in), '-t', (dur + 0.1).toFixed(3), '-i', s.file, '-filter_complex', shotFilter(dur, { crop: s.crop, size: await sizeOf(s.file), still, sound: s.sound, move: s.move }), '-an', '-frames:v', String(s.frames), '-r', String(FPS), ...PIECE_CODEC, '-g', '30', '-video_track_timescale', '15360', out + '.tmp.mp4']);
       if (r.code !== 0) throw new Error(`piece ${i} failed: ${r.err.slice(-300)}`);
       fs.renameSync(out + '.tmp.mp4', out);
     }
@@ -192,7 +221,8 @@ export async function render(job, edit0, voice, place) {
   const dir = job.sub('render'); const pieces = job.sub('render/pieces'); const t0 = Date.now();
   const video = path.join(dir, 'video.mp4'), ass = path.join(dir, 'text.ass');
   const join = async () => {
-    const plan = framePlan(edit.shots, edit.total); const files = await makePieces(job, plan, pieces);
+    const moves = process.env.SHOT_MOVES ? movesFor(edit.shots, edit.text) : [];
+    const plan = framePlan(edit.shots, edit.total).map((s, i) => ({ ...s, move: moves[i] || '' })); const files = await makePieces(job, plan, pieces);
     const list = path.join(dir, 'pieces.txt'); fs.writeFileSync(list, files.map((f) => `file '${f}'`).join('\n') + '\n');
     const r = await ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', video]);
     if (r.code !== 0) throw new Error('joining failed: ' + r.err.slice(-300));
@@ -211,7 +241,7 @@ export async function render(job, edit0, voice, place) {
   ];
   for (let round = 1; round <= (process.env.AUDIT === 'manual' ? 0 : 2) && marks.length; round++) {
     const pdir = job.sub(`proof${round}`); job.progress(`checking ${marks.length} frames`);
-    const shot = await pool(marks, 3, async (m, i) => { const f = path.join(pdir, `f${i + 1}.jpg`); await ff(['-ss', m.at.toFixed(3), '-copyts', '-i', video, '-vf', `ass='${ass}',scale=960:-2`, '-frames:v', '1', '-q:v', '4', f], 120_000); return fs.existsSync(f) ? { ...m, k: `f${i + 1}`, f } : null; });
+    const shot = await pool(marks, 3, async (m, i) => { const f = path.join(pdir, `f${i + 1}.jpg`); await ff(['-ss', m.at.toFixed(3), '-copyts', '-i', video, '-vf', `${assFilter(ass)},scale=960:-2`, '-frames:v', '1', '-q:v', '4', f], 120_000); return fs.existsSync(f) ? { ...m, k: `f${i + 1}`, f } : null; });
     const have = shot.filter((x) => x?.f); const batches = []; for (let i = 0; i < have.length; i += 8) batches.push(have.slice(i, i + 8));
     const ans = (await pool(batches, 3, (b) => askJson(job.L, { stage: 'proof', effort: 'low', maxTokens: 6000, system: PROOF, user: b.map((m) => `${m.k} at ${m.at.toFixed(1)} s: ${m.what}`).join('\n') + '\nThe images follow in the same order.', images: b.map((m) => ({ path: m.f })) }))).flatMap((a) => a?.issues || []);
     const again = [];
@@ -235,7 +265,8 @@ export async function render(job, edit0, voice, place) {
   // sound
   const narration = path.join(dir, 'voice.wav'), audio = path.join(dir, 'audio.wav');
   layWav(narration, voice.timeline.items.filter((i) => i.t === 'say').map((v) => ({ file: path.join(job.dir, voice.files[v.id]), at: v.start })), edit.total);
-  const music = await musicTrack(voice.timeline, edit.total, path.join(dir, 'music.wav'));
+  // the job's music.json, else the channel's usual choice (music/default.json: {"main": "<track>"}), else the beds in turn
+  const music = await musicTrack(voice.timeline, edit.total, path.join(dir, 'music.wav'), job.load('music') || readJson(path.join(SOUNDS, 'music', 'default.json')));
   const effects = sfxCues(voice.timeline).map((c) => ({ file: path.join(SOUNDS, 'sfx', `${c.name}.wav`), at: c.at, db: SFX_DB[c.name] })).filter((e) => fs.existsSync(e.file));
   let r = await ff(audioArgs(narration, edit.sound, edit.total, music, audio, effects));
   if (r.code !== 0) throw new Error('audio mix failed: ' + r.err.slice(-400));
@@ -245,9 +276,15 @@ export async function render(job, edit0, voice, place) {
 
   // final: text on top, -14 LUFS, YouTube-friendly encode; long videos get the time they need
   job.progress('final encode'); const t1 = Date.now();
-  const final = path.join(job.sub('out'), 'final.mp4');
-  r = await ff(['-i', video, '-i', audio, '-filter_complex', `[0:v]ass='${ass}'[v];[1:a]loudnorm=I=-14:TP=-1:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]`, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', edit.total.toFixed(3), final + '.tmp.mp4'], Math.max(60 * 60_000, edit.total * 8000));
+  const final = path.join(job.sub('out'), 'final.mp4'); const loud = path.join(dir, 'final.wav'), picture = path.join(dir, 'picture.mp4');
+  // three separate steps: loudness and picture in one process lost seconds of sound on one build of ffmpeg
+  r = await ff(['-i', audio, '-af', 'loudnorm=I=-14:TP=-1:LRA=11,aresample=48000,aformat=channel_layouts=stereo', '-c:a', 'pcm_s16le', loud]);
+  if (r.code !== 0) throw new Error('loudness step failed: ' + r.err.slice(-400));
+  r = await ff(['-i', video, '-vf', assFilter(ass), '-an', ...FINAL_CODEC, '-maxrate', '10M', '-bufsize', '20M', '-pix_fmt', 'yuv420p', '-t', edit.total.toFixed(3), picture], Math.max(60 * 60_000, edit.total * 8000));
   if (r.code !== 0) throw new Error('final encode failed: ' + r.err.slice(-400));
+  r = await ff(['-i', picture, '-i', loud, '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-t', edit.total.toFixed(3), final + '.tmp.mp4']);
+  if (r.code !== 0) throw new Error('joining picture and sound failed: ' + r.err.slice(-400));
+  fs.rmSync(picture, { force: true }); fs.rmSync(loud, { force: true });
   fs.renameSync(final + '.tmp.mp4', final);
   // the pieces and working tracks are large and can be rebuilt: the server disk is small
   if (!process.env.KEEP_RENDER) for (const x of [pieces, video, audio, narration]) fs.rmSync(x, { recursive: true, force: true });

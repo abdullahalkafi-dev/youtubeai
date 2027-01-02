@@ -18,7 +18,7 @@ export async function deliver(job, parsed, edit, voice, meta, check) {
   const video = path.join(out, `${name}.mp4`); fs.rmSync(video, { force: true }); fs.linkSync(path.join(job.dir, meta.file), video);
   fs.writeFileSync(path.join(out, `${name}.srt`), srt(edit, voice));
   const chapters = edit.sections.map((s, i) => `${fmtT(i ? s.at : 0)} ${s.title}`).join('\n');
-  const sources = [...new Map(edit.shots.filter((s) => s.videoId).map((s) => [s.videoId, `${s.channel || s.title}: https://youtu.be/${s.videoId}`])).values()];
+  const sources = [...new Map(edit.shots.filter((s) => s.videoId).map((s) => [s.videoId, `${s.channel || s.title}: ${/^https?:/.test(s.videoId) ? s.videoId : 'https://youtu.be/' + s.videoId}`])).values()];
   fs.writeFileSync(path.join(out, `${name}.txt`), `${parsed.title}\n\nCHAPTERS\n${chapters}\n\nFOOTAGE SOURCES\n${sources.join('\n')}\n`);
   job.log(`delivered ${name}.mp4 (${meta.sizeMB} MB), ${check.issues.length} notes`);
   return { video: rel(job.dir, video), captions: rel(job.dir, path.join(out, `${name}.srt`)), notes: rel(job.dir, path.join(out, `${name}.txt`)), seconds: meta.seconds, sizeMB: meta.sizeMB, issues: check.issues, funnel: { sources: sources.length } };

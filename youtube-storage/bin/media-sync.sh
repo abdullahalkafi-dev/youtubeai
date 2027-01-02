@@ -20,6 +20,13 @@ if pick 15; then rc copy "$CACHE" "$MEDIA/sources/youtube" --files-from-raw "$LI
 rc copy "$VS/work/clips" "$MEDIA/clips" --size-only --exclude "audit.json" --exclude "index.json" --exclude "*.tmp" "${UP[@]}"
 rc copy "$VS/work/clips" "$MEDIA/clips" --include "/audit.json" --include "/index.json" --checksum "${UP[@]}"
 rc copy "$VS/work/library" "$MEDIA/pictures" --exclude "*.tmp" --checksum "${UP[@]}"
+# stretches taken from YouTube for names the library lacked: kept, so they can be cut again
+[ -d "$VS/work/fetched" ] && rc copy "$VS/work/fetched" "$MEDIA/fetched" --size-only --exclude "*.tmp" --exclude "*.part" "${UP[@]}"
+# the main footage library of the word-synced videos (docs/auto-video/14)
+if [ -d "$VS/work/pack/main" ]; then
+  rc copy "$VS/work/pack/main" "$MEDIA/pack/main" --size-only --exclude "*.json" --exclude "*.tmp" "${UP[@]}"
+  rc copy "$VS/work/pack/main" "$MEDIA/pack/main" --include "/*.json" --checksum "${UP[@]}"
+fi
 for d in music sfx; do [ -d "$VS/work/$d" ] && rc copy "$VS/work/$d" "$MEDIA/sounds/$d" --size-only "${UP[@]}"; done
 # project data: script, plan, voice, choices. Not the render pieces, they are made again from this
 rc copy "$VS/runs" "$MEDIA/projects" --update --use-server-modtime --exclude "/*/render/**" --exclude "/*/frames/**" --exclude "/*/strips/**" --exclude "/*/match/**" --exclude "/*/speech/*.m4a" --exclude "*.tmp" "${UP[@]}"

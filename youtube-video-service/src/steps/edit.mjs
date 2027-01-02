@@ -3,7 +3,7 @@
 export const EDIT = { chapter: 2.6, tag: 3.6, fact: 6.5, name: 4.5 };
 
 /** The developer's own corrections (fix.json in the job folder), free to repeat:
- *  { "slots": { "t5": "k31" or "k31@2.4" }, "drop": ["o2"], "captions": { "3": "top" | "bottom" | "off" }, "chapters": { "2": "..." }, "words": { "Mondain": "Mondane" }, "labels": { "1": "..." } } */
+ *  { "slots": { "t5": "k31" or "k31@2.4" }, "drop": ["o2"], "captions": { "3": "top" | "bottom" | "raised" (above a station's headline bar) | "off" }, "chapters": { "2": "..." }, "words": { "Mondain": "Mondane" }, "labels": { "1": "..." } } */
 export function applyFix(fix, place, choose, catalog = []) {
   if (!fix) return { place, choose };
   const byK = new Map(catalog.map((s) => [s.k, s])); const p = structuredClone(place), c = structuredClone(choose);
@@ -39,6 +39,24 @@ export const star = (t) => String(t).replace(SWEAR, (m) => m[0] + '*'.repeat(Mat
 /** A clip that speaks keeps its whole picture unless the cut is small: a big cut at top or bottom also cuts the sides, and with them the station's text. */
 export const soundCrop = (c) => (!c ? null : (c.top || 0) + (c.bottom || 0) <= 0.12 ? c : c.left || c.right ? { ...c, top: 0, bottom: 0 } : null);
 
+/** The picture under a spoken clip: the speaker, then in turn moving pictures of the person. The sound runs on, and the speaker's
+ *  picture stays in step with it whenever it comes back. Cuts fall on word starts. */
+export function cutIn(clip, words, others) {
+  const first = 2.8, away = 1.6, back = 2.0;
+  const len = clip.end - clip.start; if (!others?.length || len < first + away + 1.2) return [clip];
+  const snap = (t) => { const near = words.map((w) => clip.start + w.s - 0.08).filter((s) => Math.abs(s - t) <= 0.35).sort((a, b) => Math.abs(a - t) - Math.abs(b - t))[0]; return +(near ?? t).toFixed(3); };
+  const marks = [clip.start]; let t = clip.start + first, on = true;
+  while (clip.end - t >= 1.2) { marks.push(snap(t)); t = marks[marks.length - 1] + (on ? away : back); on = !on; }
+  marks.push(clip.end);
+  let k = 0;
+  return marks.slice(0, -1).map((from, i) => {
+    const end = marks[i + 1];
+    if (i % 2 === 0) return { ...clip, start: from, end, in: +(clip.in + from - clip.start).toFixed(3) };
+    const o = others[k++ % others.length];
+    return { start: from, end, file: o.file, in: o.in, crop: o.crop, channel: o.channel, videoId: o.videoId, title: o.title, cutaway: clip.clip };
+  });
+}
+
 export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = []) {
   const { place, choose } = applyFix(fix, place0, choose0, catalog);
   const items = voice.timeline.items; const total = voice.timeline.total;
@@ -47,13 +65,13 @@ export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = 
   for (const s of place.slots) shots.push({ start: s.start, end: s.end, file: s.shot.file, in: s.in, crop: s.shot.crop, channel: s.shot.channel, videoId: s.shot.videoId, title: s.shot.title, slot: s.id });
   for (const it of items.filter((i) => i.t === 'clip')) {
     const c = choose.sound[it.n - 1]; const look = choose.looks[c.key];
-    shots.push({ start: it.start, end: it.end, file: c.file, in: c.in, crop: soundCrop(look?.crop), channel: c.channel, videoId: c.videoId, title: c.title, sound: true, clip: it.n });
+    shots.push(...cutIn({ start: it.start, end: it.end, file: c.file, in: c.in, crop: soundCrop(look?.crop), channel: c.channel, videoId: c.videoId, title: c.title, sound: true, clip: it.n }, c.words || [], place.cutaways?.[it.n]));
     sound.push({ n: it.n, file: c.file, in: c.in, at: it.start, seconds: +(it.end - it.start).toFixed(3) });
     const where = fix?.captions?.[it.n];
     // the station's own text at the bottom stays in the picture: our captions go to the top
     const banner = !!look?.crop?.bottom && !soundCrop(look.crop)?.bottom;
-    if (where !== 'off') for (const r of captionRows(c.words, it.start)) text.push({ kind: 'caption', clip: it.n, ...(where === 'top' || (banner && where !== 'bottom') ? { top: true } : {}), text: star(r.text), start: r.start, end: Math.min(r.end, it.end) });
-    if (c.label) text.push({ kind: 'name', clip: it.n, ...(fix?.names?.[it.n] === 'top' ? { top: true } : {}), text: c.label, start: it.start + 0.3, end: it.start + Math.min(EDIT.name, it.end - it.start) });
+    if (where !== 'off') for (const r of captionRows(c.words, it.start)) text.push({ kind: 'caption', clip: it.n, ...(where === 'raised' ? { raised: true } : where === 'top' || (banner && where !== 'bottom') ? { top: true } : {}), text: star(r.text), start: r.start, end: Math.min(r.end, it.end) });
+    if (c.label) text.push({ kind: 'name', clip: it.n, ...(fix?.names?.[it.n] === 'top' ? { top: true } : where === 'raised' ? { raised: true } : {}), text: c.label, start: it.start + 0.3, end: it.start + Math.min(EDIT.name, it.end - it.start) });
   }
   shots.sort((a, b) => a.start - b.start);
   // the picture never has a hole: a shot lasts until the next one starts (the air around a clip belongs to the shot before it)
@@ -64,11 +82,14 @@ export function buildEdit(parsed, voice, choose0, place0, fix = null, catalog = 
   const clips = items.filter((i) => i.t === 'clip');
   const cutAtClip = (a, b) => { const c = clips.find((x) => x.start < b && x.end > a); return c ? Math.min(b, c.start - 0.05) : b; };
   // jewels: the key line of a section on a dark card, for as long as it is read
-  for (const u of items.filter((i) => i.t === 'say' && i.jewel)) text.push({ kind: 'jewel', text: u.text, start: Math.max(0, u.start - 0.15), end: Math.min(total, u.end + 0.4) });
+  for (const u of items.filter((i) => i.t === 'say' && i.jewel)) text.push({ kind: 'jewel', text: u.text, said: (u.words || []).map((w) => +(w.s - Math.max(0, u.start - 0.15)).toFixed(2)), start: Math.max(0, u.start - 0.15), end: Math.min(total, u.end + 0.4) });
   const sections = items.filter((i) => i.t === 'section').map((s) => ({ n: s.n, title: place.chapters[s.n] || s.title, at: s.at }));
+  for (const s of sections.filter((x) => x.n > 1)) text.push({ kind: 'flash', text: '', start: Math.max(0, s.at - 0.12), end: s.at + 0.22 });
   for (const s of sections.filter((x) => x.n > 1)) text.push({ kind: 'chapter', text: s.title, start: s.at + 0.05, end: cutAtClip(s.at + 0.05, s.at + EDIT.chapter) });
   for (const [i, o] of place.overlays.entries()) {
     const s = slotById.get(o.slot); if (!s) continue;
+    // a big word comes with its word and stays only a moment
+    if (o.kind === 'pop') { const at = s.start + (o.at || 0) + 0.06; text.push({ kind: 'pop', id: o.id || `o${i + 1}`, text: o.title, start: at, end: cutAtClip(at, Math.min(total, at + 1.1)) }); continue; }
     const from = s.start + 0.15; const len = o.kind === 'fact' ? EDIT.fact : o.kind === 'big' ? Math.max(1.8, s.end - s.start - 0.3) : Math.min(EDIT.tag, Math.max(1.8, s.end - s.start - 0.2)); // a tag names what is on screen: it leaves with its picture
     text.push({ kind: o.kind, id: o.id || `o${i + 1}`, text: o.title, lines: o.lines, start: from, end: cutAtClip(from, Math.min(total, from + len)) });
   }
@@ -80,6 +101,7 @@ export function cleanText(text) {
   const hits = (x, k) => text.find((y) => y !== x && k.includes(y.kind) && x.start < y.end && x.end > y.start);
   const out = [];
   for (const x of text) {
+    if (x.kind === 'pop' && hits(x, ['jewel', 'chapter'])) continue;
     if (['tag', 'fact', 'big'].includes(x.kind)) {
       const ch = hits(x, ['chapter']);
       if (ch) { const d = ch.end + 0.1 - x.start; x.start += d; if (x.kind !== 'big') x.end += d; }
@@ -88,7 +110,7 @@ export function cleanText(text) {
       if (x.kind === 'fact' && hits(x, ['big'])) continue;
       const same = out.find((y) => y.kind === x.kind && x.start < y.end && x.end > y.start); if (same) continue;
     }
-    if (x.end - x.start < 0.25) continue;
+    if (x.end - x.start < 0.25 && x.kind !== 'flash') continue;
     out.push(x);
   }
   return out.sort((a, b) => a.start - b.start);

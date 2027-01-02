@@ -1,5 +1,6 @@
 // Step 10: the finished file is measured and LISTENED to: black, frozen or silent stretches, loudness, length, every word of the
 // script really spoken, clips complete, and picture and sound in time. Problems go to the report for the developer.
+import fs from 'node:fs';
 import path from 'node:path';
 import { sh, transcribe } from '../lib.mjs';
 import { wordError } from './voice.mjs';
@@ -36,6 +37,11 @@ export async function qa(job, edit0, voice, meta) {
   if (Math.abs(lufs + 14) > 1.5) issues.push(`loudness ${lufs} LUFS (target -14)`);
   const st = JSON.parse(probe.out || '{}').streams || []; const dv = +st.find((s) => s.codec_type === 'video')?.duration, da = +st.find((s) => s.codec_type === 'audio')?.duration;
   if (Math.abs(dv - da) > 0.3 || Math.abs(dv - edit.total) > 0.3) issues.push(`length: picture ${dv} s, sound ${da} s, planned ${edit.total} s`);
+  // every second of sound is really there: a hole in the packets is not silence and no length check sees it
+  const raw = path.join(job.dir, 'qa-sound.raw');
+  await nice(['-loglevel', 'error', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', raw]);
+  const heardSeconds = fs.existsSync(raw) ? fs.statSync(raw).size / 16000 : 0; fs.rmSync(raw, { force: true });
+  if (edit.total - heardSeconds > 0.5) issues.push(`sound is missing: ${heardSeconds.toFixed(1)} s of ${edit.total.toFixed(1)} s`);
   const items = voice.timeline.items; const says = items.filter((i) => i.t === 'say');
   const inClip = (w) => edit.sound.some((s) => w.s >= s.at - 0.1 && w.s <= s.at + s.seconds);
   const wer = wordError(says.map((s) => s.text).join(' '), heard.words.filter((w) => !inClip(w)).map((w) => w.w).join(' '));

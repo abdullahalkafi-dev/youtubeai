@@ -22,6 +22,24 @@ and session records are in the private docs folder `docs/auto-video/` (start wit
 `/auto-video` (one video at a time). `voice/make_bed.py` makes the music bed (`/vs/work/music/bed.mp3`), `voice/piper_batch.py`
 is the free stand-in voice for tests.
 
+## Word-synced pictures from a footage pack (`--pack`, `steps/beats.mjs`)
+A pack is a folder of single-shot clips (1.5-4 s) and photos plus `catalog*.json` files that say who and what each one shows
+(`drop.json` lists ids left out after a look). With `--pack` the plan, footage and look steps are skipped:
+- each picture starts just before the word it shows and holds 0.8-2.5 s; a model only says which word needs which picture,
+  the times and reuse rules are code;
+- a person's footage is used only in parts of the script that mention them; a name tag only over that person's picture;
+- `soundbite` entries become clips that play with their own sound (`soundbites.json` in the job says after which line);
+- `swap.json` (`{"t12": "<pack id>"}`) replaces single pictures after a look; `music.json` (`{"main": ..., "sections": {...}}`)
+  picks the music beds. `MUSIC_DB` sets their level, `MUSIC_DUCK` (ratio, e.g. 2) lowers them under the voice.
+- `LLM_BY_HAND=1` writes the picture questions to `asks/*.txt` and waits for `asks/*.json`, so they can be answered
+  outside the server without paid API calls.
+- With the main library (`/vs/work/pack/main`, or `VIDEO_PACK`), a `cover` step first fetches footage of every name the
+  script says and the library lacks, labels it and adds it (`steps/cover.mjs`, `docs/auto-video/14`). `AUTO_FETCH=off`
+  stops that.
+```
+node src/run.mjs <jobId> --script-id <id> --pack /vs/work/pack/<name> --until place
+```
+
 ## Run
 ```
 docker compose -f docker-compose.video.yml up -d --build
@@ -30,7 +48,8 @@ docker exec youtubeai-video-video-1 node src/library.mjs list
 npm test                                  # no paid calls
 ```
 Job files: `/opt/video-service/runs/<jobId>/`. `events.log` reads like a diary, `calls.jsonl` has every paid call with its cost,
-`report.json` the warnings. `CAP_USD` (default 6, voice included) stops a job at the cap.
+`report.json` the warnings. `CAP_USD` (default 12, voice included) stops a job at the cap.
 
 ## Switches
 Names in `.env.prod.example`; values only in `.env.prod` on the server. `VIDEO_ENABLED=false` stops the queue.
+Switched off and without `JWT_SECRET` the service only answers its health check; jobs by hand (`run.mjs`) still work.

@@ -12,7 +12,7 @@ export const CFG = {
   model: process.env.VIDEO_MODEL || 'gpt-6.1-sol',
   openaiKey: process.env.OPENAI_API_KEY || '',
   openaiBase: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
-  capUsd: num(process.env.CAP_USD, 6),
+  capUsd: num(process.env.CAP_USD, 12),
   // USD per 1M tokens (input, output). Sol list price; cached input is billed lower, so this overestimates.
   price: { 'gpt-6.1-sol': [2, 10], 'gpt-6-luna': [0.4, 1.6] },
   voice: process.env.VOICE_PROVIDER || 'piper',
@@ -31,8 +31,10 @@ export const fmtT = (s) => { s = Math.round(s); const m = Math.floor(s / 60), x 
 
 /** Run a command; resolves {code, out, err}. Kills the whole process group on timeout. */
 export function sh(cmd, args, { timeoutMs = 30 * 60_000, cwd } = {}) {
+  // Windows has no nice; one from a Unix shell would also rewrite filter text that looks like a path
+  if (process.platform === 'win32' && cmd === 'nice') [cmd, args] = [args[2], args.slice(3)];
   return new Promise((resolve) => {
-    const p = spawn(cmd, args, { cwd, detached: true });
+    const p = spawn(cmd, args, { cwd, detached: process.platform !== 'win32', windowsHide: true }); // Windows would open a window for a detached one
     let out = '', err = '';
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { err += d; if (err.length > 200_000) err = err.slice(-100_000); });
@@ -116,6 +118,14 @@ export const rel = (dir, f) => path.relative(dir, f).split(path.sep).join('/');
 /** Speech to text with word times (Whisper). words: [{w, s, e}] in file seconds; text keeps the punctuation. */
 export async function transcribe(L, file, { stage = 'whisper', prompt = '' } = {}) {
   L.check();
+  // WHISPER_LOCAL="python|script": a developer PC hears it on its own graphics card (script: <audio> <out.json> of [{w,s,e}])
+  if (process.env.WHISPER_LOCAL) {
+    const [py, script] = process.env.WHISPER_LOCAL.split('|'); const out = `${file}.${process.pid}.heard.json`;
+    const r = await sh(py, [script, file, out]);
+    if (r.code !== 0 || !fs.existsSync(out)) throw new Error('local Whisper failed: ' + r.err.slice(-300));
+    const words = JSON.parse(fs.readFileSync(out, 'utf8')); fs.rmSync(out, { force: true });
+    return { text: words.map((w) => w.w).join(' '), words, seconds: words.at(-1)?.e || 0 };
+  }
   const mp3 = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 7)}.mp3`;
   try {
     const r = await sh('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '64k', mp3], { timeoutMs: 10 * 60_000 });

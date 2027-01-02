@@ -3,7 +3,7 @@
 // chosen for every slot together with the words spoken over it; a picture that does not fit is replaced and checked again.
 import fs from 'node:fs';
 import path from 'node:path';
-import { askJson, numbersIn, pool, sh, writeJson, fmtT, CapError } from '../lib.mjs';
+import { askJson, numbersIn, pool, sh, sha1, writeJson, fmtT, CapError } from '../lib.mjs';
 import { libraryClips } from '../library.mjs';
 import { hostClip, subjectsOf, topicsOf } from '../topics.mjs';
 
@@ -382,7 +382,8 @@ export const awaitsEye = (dir) => process.env.AUDIT === 'manual' && !fs.existsSy
 export async function contactSheets(job, place) {
   const strips = job.sub('strips'); const out = job.sub('sheets'); const have = fs.readdirSync(strips);
   for (const f of fs.readdirSync(out)) fs.rmSync(path.join(out, f), { force: true });
-  const files = await pool(place.slots, 3, (s) => { const f = have.find((x) => x.startsWith(`${s.id}_`)); return f ? path.join(strips, f) : strip(s.shot, s.in, s.end - s.start, path.join(strips, `${s.id}_sheet.jpg`)); });
+  // a saved strip is only reused for the very same piece: slot numbers stay when their pictures change
+  const files = await pool(place.slots, 3, (s) => { const f = `${s.id}_${sha1(JSON.stringify([s.shot.file, s.in, +(s.end - s.start).toFixed(3)])).slice(0, 10)}.jpg`; return have.includes(f) ? path.join(strips, f) : strip(s.shot, s.in, s.end - s.start, path.join(strips, f)); });
   fs.writeFileSync(path.join(out, 'slots.txt'), place.slots.map((s) => [s.id, `${fmtT(s.start)} (${(s.end - s.start).toFixed(1)}s)`, s.text, s.shot.shows, `${s.shot.library ? 'library' : s.shot.channel} | ${s.shot.title} | ${s.shot.videoId}`].join('\t')).join('\n') + '\n');
   for (let p = 0; p * 20 < place.slots.length; p++) {
     const part = place.slots.slice(p * 20, p * 20 + 20); const name = `p${String(p + 1).padStart(2, '0')}`;

@@ -26,7 +26,7 @@ const C = {
 };
 const ID_RE = /^vj-\d{8}-[a-f0-9]{12}$/;
 const STEP_TEXT = {
-  script: 'Reading the script', plan: 'Planning the video', footage: 'Finding real footage', look: 'Watching the footage',
+  script: 'Reading the script', cover: 'Finding footage for new names', plan: 'Planning the video', footage: 'Finding real footage', look: 'Watching the footage',
   choose: 'Choosing the moments with sound', voice: 'Recording the narration', place: 'Matching pictures to the words',
   edit: 'Putting it together', render: 'Making the video file', qa: 'Watching the finished video', deliver: 'Almost done',
 };

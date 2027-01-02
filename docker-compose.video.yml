@@ -24,12 +24,12 @@ services:
       - /opt/video-service/work:/vs/work
       - /opt/footage-service/runs:/footage/runs:ro
       - /opt/footage-service/work/cache:/footage/cache:ro
-    # Rendering is the heaviest work on the box (4 vCPU / 16 GB): capped and lowest CPU priority so the live reel
+    # Rendering is the heaviest work on the box (4 vCPU / 16 GB): 3 of the 4 cores, at the lowest CPU priority so the live reel
     # worker, the main app and Find Clips always win. One video at a time.
-    cpus: 2
+    cpus: 3
     cpu_shares: 128
-    mem_limit: 4g
-    memswap_limit: 4g
+    mem_limit: 8g
+    memswap_limit: 8g
     pids_limit: 512
     stop_grace_period: 10s
     restart: unless-stopped
