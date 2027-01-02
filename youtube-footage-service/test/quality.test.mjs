@@ -74,3 +74,18 @@ test('merge: every part is 1280x720 30 fps, source line only when there is a cha
   assert.match(partFilter(null), /^scale=1280:720.*fps=30$/);
   assert.match(partFilter('/x/p1.txt'), /drawtext=.*textfile=\/x\/p1\.txt/);
 });
+
+test('a talking clip in a reaction box or with a poor picture is kept as "check this", not thrown out', () => {
+  const clip = { lane: 'first_hand' };
+  const own = { fits_request: 8, who_is_talking: 'main', person_on_screen: 'yes', standalone: 8, picture: 3, problems: ['reaction_overlay', 'black_or_still', 'low_resolution'] };
+  assert.equal(verdict(clip, own, 'words').final, 'MAYBE');
+  assert.equal(verdict(clip, { ...own, picture: 1 }, 'words').final, 'REJECT');
+  assert.equal(verdict(clip, { ...own, who_is_talking: 'commentator' }, 'words').final, 'REJECT');
+  assert.equal(verdict(clip, own, 'broll').final, 'REJECT');
+});
+
+test('only the face of a main person proves who is in a background shot', () => {
+  const j = { fits_request: 8, who_is_talking: 'nobody', person_on_screen: 'yes', identity_basis: 'title', standalone: 6, picture: 7, problems: [] };
+  assert.equal(verdict({ face: { lil_durk: 0.8 } }, j, 'broll', false, 'any', ['OTF Jam']).identity, 'title');
+  assert.equal(verdict({ face: { otf_jam: 0.8 } }, j, 'broll', false, 'any', ['OTF Jam']).identity, 'face');
+});

@@ -21,7 +21,7 @@ export const PROFILES = {
   news: { scoutMin: 3, laneMin: 4, readMin: 2, caseFile: 'latest', person: false,
     slots: { news: 10, court_police: 4, first_hand: 3, other_podcast: 2, music: 0, commentary: 0 } },
   broll: { scoutMin: 3, laneMin: 6, readMin: 3, caseFile: null, person: true,
-    slots: { footage: 8, news: 6, court_police: 4, first_hand: 3, music: 2, commentary: 0 } },
+    slots: { footage: 12, news: 7, court_police: 4, first_hand: 4, music: 4, commentary: 0 } },
   visuals: { scoutMin: 3, laneMin: 6, readMin: 3, caseFile: null, person: false,
     slots: { footage: 8, news: 6, documentary: 6, commentary: 0 } },
 };
@@ -55,8 +55,9 @@ type, pick ONE:
 - "broll": shots of a named person (arriving, in court, walking, in public) to play behind him, often several short clips or one long loop
 - "visuals": what a place or thing looks like, no specific person (prison food tray, a kitchen, solitary cell)
 - "original": find the original upload of a video link he pasted
+One message can ask for TWO things: clips with sound (talking or news) AND a separate silent background video. Then type is "words" or "news" for the sound clips, and also_background is true. A request for one background video only is "broll" with also_background false.
 recency: "latest" if he wants the newest/recent/today; "old" if he asks for old footage; else "any".
-Return JSON {"type":"...","recency":"latest|old|any","subject":"who or what, plain words, resolved from the conversation if needed","names":[{"heard":"as written","likely":["best guesses of the real spelling"]}],"footage_wanted":"what he wants to see, plain words","safe_only":true|false (he asked to avoid violent or drug footage),"loop_seconds":0 or the length of ONE combined clip he asked for,"clip_count":0 or how many clips he asked for,"scout_queries":["5 or 6 SHORT YouTube searches (2-6 words) to find out what this is about; best spelling guesses"]}`,
+Return JSON {"type":"...","recency":"latest|old|any","subject":"who or what, plain words, resolved from the conversation if needed","names":[{"heard":"as written","likely":["best guesses of the real spelling"]}],"footage_wanted":"what he wants to see, plain words","safe_only":true|false (he asked to avoid violent or drug footage),"also_background":true|false,"loop_seconds":0 or the length of ONE combined background clip he asked for (for a range like 3 to 5 minutes give the longer one),"clip_count":0 or how many clips he asked for,"scout_queries":["5 or 6 SHORT YouTube searches (2-6 words) to find out what this is about; best spelling guesses"]}`,
     user: `REQUEST: ${ask}${job.context ? `\n\nCONVERSATION (newest last, for "this/that"):\n${job.context.slice(-3000)}` : ''}` });
   const type = TYPES.includes(job.forceType) ? job.forceType : TYPES.includes(parse.type) ? parse.type : 'news';
   parse.type = type;

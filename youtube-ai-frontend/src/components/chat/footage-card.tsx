@@ -309,7 +309,7 @@ export function FootageCard({ jobId, where = 'chat', onMore }: { jobId: string; 
 
       {job?.status === 'empty' && (
         <p className="mt-2 text-[13px] text-gray-600 dark:text-gray-300">
-          {job.moreOf ? 'No new clips this time: the first ask already used the best videos for this.' : 'No usable clips were found for this one.'}
+          {job.note || (job.moreOf ? 'No new clips this time: the first ask already used the best videos for this.' : 'No usable clips were found for this one.')}
         </p>
       )}
 

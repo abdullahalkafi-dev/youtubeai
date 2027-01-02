@@ -16,7 +16,7 @@ const FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
 export async function scan(job, research) {
   const { L, ask } = job;
   const type = research.type;
-  const maxVideos = Number(process.env.SCAN_MAX || 16);
+  const maxVideos = Number(process.env.SCAN_MAX || 24);
   const scanSec = Number(process.env.SCAN_SECONDS || 900); // look at 15 min of each video at most
   const WIN = 300; const HEAD_ONLY_OVER = 2 * 3600;
   const people = (research.case?.people || []).filter((p) => p.is_main);
@@ -115,8 +115,8 @@ Return JSON {"good":[frame numbers],"text_heavy":[frame numbers with big text or
   // rank: face-confirmed first (broll), longer runs, better videos; variety: at most 6 shots per video
   const conf = (s) => (s.faceScore == null ? 0 : s.faceScore >= 0.42 ? 2 : s.faceScore >= 0.3 ? 1 : -1);
   allShots.sort((a, b) => conf(b) - conf(a) || (b.videoScore || 0) - (a.videoScore || 0) || b.frames - a.frames || a.start - b.start);
-  const maxCut = Number(process.env.CUT_MAX || 32); const per = {}; const picked = [];
-  for (const s of allShots) { if ((per[s.videoId] || 0) >= 6 || picked.length >= maxCut * 2) continue; per[s.videoId] = (per[s.videoId] || 0) + 1; picked.push(s); }
+  const maxCut = Number(process.env.CUT_MAX || 56); const per = {}; const picked = [];
+  for (const s of allShots) { if ((per[s.videoId] || 0) >= 8 || picked.length >= maxCut * 2) continue; per[s.videoId] = (per[s.videoId] || 0) + 1; picked.push(s); }
   const out = picked.map((s, i) => ({ id: `s${String(i + 1).padStart(2, '0')}`, reserve: i >= maxCut, speaker: '', speaker_is: type === 'broll' ? 'main' : 'scene', quote: '', what: '', match: 0, standalone: 0, value: conf(s) * 3 + (s.videoScore || 0) + s.frames, ...s }));
   job.log(`shots ${allShots.length} from ${stats.downloaded} videos | face-confirmed frames-runs ${stats.faceConfirmed} | sheets ${stats.sheets}`);
   return { picked: out, funnel: stats };

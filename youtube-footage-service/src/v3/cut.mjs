@@ -8,7 +8,7 @@ import { sh, sleep, mkdir, readJson, norm, CFG, REPLAY } from './lib.mjs';
 import { withSharedCookies } from './cookies.mjs';
 import { r2Fetch, sourceKey } from './r2.mjs';
 
-const LIMITS = { words: [20, 3], news: [8, 2], broll: [32, 6], visuals: [32, 6] }; // [clips, per video]
+const LIMITS = { words: [20, 3], news: [8, 2], broll: [56, 8], visuals: [56, 8] }; // [clips, per video]
 const REFS = '/lab/fixtures/refs';
 
 /** Mark a cached video as used now: the hourly storage sync only frees videos nobody used for a day. */

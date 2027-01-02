@@ -18,7 +18,7 @@ import { read } from './read.mjs';
 import { scan } from './scan.mjs';
 import { group } from './group.mjs';
 import { cut } from './cut.mjs';
-import { judge } from './judge.mjs';
+import { judge, reverdict } from './judge.mjs';
 import { loop } from './loop.mjs';
 import { merge } from './merge.mjs';
 import { review, score } from './review.mjs';
@@ -35,6 +35,8 @@ const job = new Job(id, ask, { context: opt('--context'), type: opt('--type') })
 
 if (args.includes('--score')) { console.log(JSON.stringify(score(job), null, 1)); process.exit(0); }
 if (opt('--redo')) job.redo(opt('--redo'));
+// --reverdict: apply today's rules to the saved judge answers, then rebuild review, joined video and page
+if (args.includes('--reverdict') && job.load('judge')) { const next = await reverdict(job, job.load('judge'), job.load('research')); job.redo('review'); writeJson(job.file('judge'), next); }
 if (opt('--from-v2') && !job.load('research')) { const r = importV2(opt('--from-v2')); r._meta = { imported: true }; writeJson(job.file('research'), r); job.log('research imported from', opt('--from-v2')); }
 const until = opt('--until');
 if (!CFG.orKey) throw new Error('OPENROUTER_API_KEY missing');

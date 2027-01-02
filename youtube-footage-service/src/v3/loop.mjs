@@ -7,15 +7,16 @@ import { sh, mkdir } from './lib.mjs';
 import { isSensitive } from './sensitive.mjs';
 
 export async function loop(job, judged, research) {
-  const target = Math.min(600, research.loopSeconds || 180);
+  const target = Math.min(600, research.loopSeconds || 240);
   // sensitive footage (violence, abuse) stays on the page with a tag but is never put into the background loop
   const ok = judged.clips.filter((c) => c.final !== 'REJECT' && !isSensitive(c));
   const order = { KEEP: 0, MAYBE: 1 };
   const byVideo = {};
   for (const c of [...ok].sort((a, b) => order[a.final] - order[b.final] || (b.value || 0) - (a.value || 0))) (byVideo[c.videoId] ??= []).push(c);
-  const seq = []; let left = true;
-  for (const k of Object.keys(byVideo)) byVideo[k] = byVideo[k].slice(0, 3); // at most 3 shots from one video
-  while (left) { left = false; for (const list of Object.values(byVideo)) if (list.length) { seq.push(list.shift()); left = true; } }
+  // 3 shots from one video first; when that is not enough for the length he asked, up to 6 (never the same shot twice)
+  const seq = [];
+  const turns = (from, to) => { for (let i = from; i < to; i++) for (const list of Object.values(byVideo)) if (list[i]) seq.push(list[i]); };
+  turns(0, 3); turns(3, 6);
   const use = []; let total = 0;
   for (const c of seq) { if (total >= target) break; use.push(c); total += c.seconds; }
   if (!use.length) { job.warn('no usable shots for a loop'); return { file: null, funnel: { shots: 0, seconds: 0, target } }; }

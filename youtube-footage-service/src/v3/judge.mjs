@@ -20,19 +20,29 @@ import { askJson, pool } from './lib.mjs';
 const HARD_ALL = ['reaction_overlay', 'split_screen', 'black_or_still', 'unrelated_people', 'ai_avatar_or_cartoon'];
 const HARD_BY_TYPE = { words: [], news: [], broll: ['text_covers_face', 'host_talking_to_camera', 'still_photo_or_slideshow', 'web_page_or_small_picture'], visuals: ['host_talking_to_camera', 'still_photo_or_slideshow', 'web_page_or_small_picture'] };
 
-export function verdict(c, j, type = 'words', safeOnly = false, recency = 'any') {
+// Jan 2: in a talking or news clip the words are what he wants. Jail video calls and interview clips often sit in a
+// reaction box, a split screen or a poor picture: those are shown as "check this", never thrown out.
+const PICTURE_FAULTS = ['reaction_overlay', 'split_screen', 'black_or_still'];
+const OWN_WORDS = { words: ['main', 'connected', 'court'], news: ['main', 'connected', 'court', 'reporter', 'event'] };
+const nameKey = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+
+/** mains: names of the main people; when given, only THEIR face counts as proof (a co-defendant's face is not him). */
+export function verdict(c, j, type = 'words', safeOnly = false, recency = 'any', mains = []) {
   const reasons = [];
   const hard = [...HARD_ALL, ...(HARD_BY_TYPE[type] || []), ...(safeOnly ? ['graphic_violence_or_drugs', 'violence_or_abuse'] : [])];
-  const facePeople = c.face ? Object.values(c.face) : [];
+  const wantKeys = new Set(mains.map(nameKey));
+  const facePeople = c.face ? Object.entries(c.face).filter(([k]) => !wantKeys.size || wantKeys.has(nameKey(k))).map(([, v]) => v) : [];
   const faceShown = facePeople.length ? Math.max(...facePeople) >= 0.3 : null;
   const music = c.lane === 'music' || c.speaker_is === 'song';
   const talk = j.who_is_talking;
   if (j.fits_request < 5) reasons.push('does not give what he asked for');
-  const bad = (j.problems || []).filter((p) => hard.includes(p));
+  const theirWords = !!OWN_WORDS[type]?.includes(talk) && j.fits_request >= 5;
+  const bad = (j.problems || []).filter((p) => hard.includes(p) && !(theirWords && PICTURE_FAULTS.includes(p)));
+  const soft = theirWords ? (j.problems || []).filter((p) => PICTURE_FAULTS.includes(p)) : [];
   if (bad.length) reasons.push('bad picture: ' + bad.join(', '));
   if (talk === 'commentator' && type !== 'visuals') reasons.push('a commentator talking, not the people');
   if (type === 'broll' && (j.person_on_screen === 'no' || faceShown === false && j.person_on_screen !== 'yes')) reasons.push('person not on screen');
-  if (j.picture < 4) reasons.push('picture too poor');
+  if (j.picture < (theirWords ? 2 : 4)) reasons.push('picture too poor');
   if ((type === 'broll' || type === 'visuals') && (c.frozen || 0) >= 0.7) reasons.push('frozen picture');
   if (reasons.length) return { final: 'REJECT', reasons };
   const onScreen = j.person_on_screen === 'yes' || faceShown === true;
@@ -62,7 +72,8 @@ export function verdict(c, j, type = 'words', safeOnly = false, recency = 'any')
   } else {
     keep = j.fits_request >= 6 && pic >= 5;
   }
-  if (keep && !frozen && !oldChapter) return { final: 'KEEP', reasons: [], identity };
+  if (keep && !frozen && !oldChapter && !soft.length) return { final: 'KEEP', reasons: [], identity };
+  if (soft.length) reasons.push('check the picture: ' + soft.map((p) => p.replace(/_/g, ' ')).join(', '));
   if (j.standalone < 6 && (type === 'words' || type === 'news')) reasons.push('needs context');
   if (j.fits_request < (type === 'words' ? 7 : 6)) reasons.push('partial fit');
   if (pic < 5) reasons.push('picture only fair');
@@ -95,6 +106,19 @@ async function coverage(job, research, clips, type) {
   } catch (e) { job.warn('coverage check failed: ' + e.message.slice(0, 80)); return []; }
 }
 
+const mainNames = (research) => (research.case?.people || []).filter((p) => p.is_main).map((p) => p.name);
+
+/** Decide again from the saved answers (after a rule change): no frames and no judge calls, only the missing-list call. */
+export async function reverdict(job, judged, research) {
+  const type = research.type || 'words';
+  const clips = judged.clips.map((c) => ({ ...c, ...verdict(c, c.judge, type, research.safeOnly, research.recency, mainNames(research)) }));
+  harmonize(clips, type);
+  const count = (f) => clips.filter((x) => x.final === f).length;
+  job.log(`decided again: KEEP ${count('KEEP')} | MAYBE ${count('MAYBE')} | REJECT ${count('REJECT')}`);
+  const missing = type === 'news' ? [] : await coverage(job, research, clips, type);
+  return { ...judged, clips, coverage: { missing }, funnel: { ...judged.funnel, keep: count('KEEP'), maybe: count('MAYBE'), reject: count('REJECT') } };
+}
+
 export async function judge(job, cutOut, research) {
   const { L, ask } = job;
   const type = research.type || 'words';
@@ -124,7 +148,7 @@ Return JSON {"fits_request":0,"who_is_talking":"...","person_on_screen":"...","i
     const j = await askJson(L, { stage: 'judge', effort: 'medium', maxTokens: 2500, system, images,
       user: `HIS REQUEST: ${ask}\nMAIN PEOPLE: ${people}\nCLIP: ${c.seconds}s from "${c.title}" (${c.channel})\nFACE CHECK (on-device): ${faceLine}\nWORDS IN THE CLIP: ${(c.text || '').slice(0, 1800) || '(none)'}` });
     job.progress(`judged ${++n}/${cutOut.clips.length}`);
-    return { ...c, judge: j, ...verdict(c, j, type, research.safeOnly, research.recency) };
+    return { ...c, judge: j, ...verdict(c, j, type, research.safeOnly, research.recency, mainNames(research)) };
   });
   const ok = judged.filter((x) => x && !x.error);
   const upgraded = harmonize(ok, type);

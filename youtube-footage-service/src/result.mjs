@@ -78,13 +78,18 @@ export function buildResult(dir) {
 
   // honest notes (never ops talk): what is missing, what is uncertain
   const notes = [];
+  if (!out.shown && judged.clips?.length) {
+    const poor = judged.clips.filter((c) => (c.reasons || []).some((r) => /picture/.test(r))).length;
+    notes.push(`We checked ${judged.clips.length} clips and none was good enough: ${poor * 2 > judged.clips.length ? 'most had a poor picture or a box over it' : 'they did not show what you asked for'}. Try naming the interview or event, or paste a video link.`);
+  }
+  if (research.parse?.also_background && (type === 'words' || type === 'news')) notes.push('The background video you asked for is made as a separate request: look for it in your list.');
   if (out.loop?.short) notes.push(`The background loop is ${out.loop.seconds} seconds, not the ${out.loop.target} you asked for: this is all the usable footage we found.`);
   const missing = (judged.coverage?.missing || []).filter(Boolean);
   if (missing.length) notes.push(`Not found: ${missing.join('; ')}.`);
   const byTitle = clips.filter((c) => c.identity === 'title').length;
   if (type === 'broll' && byTitle) notes.push(`${byTitle} of ${clips.length} clip${clips.length === 1 ? '' : 's'} go by the video title only (his face or name is not confirmed on screen). Check them before you use them.`);
   if (clips.some((c) => isSensitive(c))) notes.push('Some clips show violence or abuse (marked "Sensitive"). YouTube may limit videos that use them, and they are left out of the loop.');
-  if (type !== 'news' && notes.length) out.note = notes.join(' ');
+  if ((type !== 'news' || !out.shown || research.parse?.also_background) && notes.length) out.note = notes.join(' ');
 
   if (type === 'words') {
     const ms = research.case?.milestones || [];

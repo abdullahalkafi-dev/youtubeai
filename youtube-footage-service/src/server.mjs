@@ -171,7 +171,7 @@ function view(job) {
       source: r.source, originals: r.originals || [],
     };
   }
-  return { ...base, status: 'empty', type: r?.type || job.type || null };
+  return { ...base, status: 'empty', type: r?.type || job.type || null, note: r?.note || null };
 }
 
 // ---------- runner ----------
@@ -216,6 +216,7 @@ function runJob(job) {
         if (code === 0) {
           const result = buildResult(jobDir(job._id));
           trim(job._id);
+          await splitBackground(job);
           // nothing to show is not an error for the client, but the developer should look at why (read.json / cut.json)
           await finish(job._id, { status: 'done', result, cost, warnings: (report?.warnings || []).length, ...(result?.shown ? {} : { error: 'finished with nothing to show' }) });
           log(`[${job._id}] done: ${result?.type} shown=${result?.shown} strong=${result?.strong} credits=${cost?.credits} usd=${cost?.usd}`);
@@ -236,6 +237,15 @@ function runJob(job) {
       resolve();
     });
   });
+}
+
+/** One message that asked for talking clips AND a background video: the background runs as its own request. */
+async function splitBackground(job) {
+  const r = readJson(path.join(jobDir(job._id), 'research.json'));
+  if (job.type || job.moreOf || !r?.parse?.also_background || !['words', 'news'].includes(r.type)) return;
+  const q = await queueJob({ ask: job.ask, context: job.context, type: 'broll', userId: job.userId, channelId: job.channelId, threadId: job.threadId, source: job.source === 'chat' ? 'chat' : 'clips-page' })
+    .catch((e) => { log(`[${job._id}] background split failed`, e.message); return null; });
+  if (q) log(`[${job._id}] background video queued as ${q.id}`);
 }
 
 const finish = (id, set) => jobs.updateOne({ _id: id }, { $set: { ...set, finishedAt: new Date() } });
