@@ -9,13 +9,15 @@ import { isHost } from '../topics.mjs';
 import { canonical, calledBy, learn } from '../names.mjs';
 import { search, downloadPart } from '../youtube.mjs';
 import { cutSource, makeSheets, toCatalog } from '../pieces.mjs';
-import { addToPack, heldPeople, mainPack } from '../pack.mjs';
+import { addToPack, held, heldPeople, mainPack } from '../pack.mjs';
 import { restorePack, storedList, heldMatches, cutStored } from '../held.mjs';
 
 // main: said this often, or in a title; want/passing: pieces enough for such a name; retry: days before a thin name is
 // searched again; stale: days before a main name gets newer footage
 // misses: a name that got too little this many times in a row rests like any other
 export const COVER = { main: 3, want: 24, passing: 8, retry: 7, stale: 14, maxNames: 15, videos: 8, misses: 2, results: 8, parts: ['*20-50', '*90-115'], minSeconds: 30, maxSeconds: 3600, minFreeGb: 10 };
+// scenes (not people): kinds looked for in one video, videos per kind, stretches cut out of each video
+export const SCENES = { max: 14, videos: 4, perClip: 6, parts: ['*40-75', '*200-235'], retry: 30 };
 
 export const NAMES_SYSTEM = `You read a narration script for an American documentary channel and list who must be SEEN. When the narrator says a name, the
 viewer must see that person at that moment, even if the name comes once, in passing or as a comparison.
@@ -70,7 +72,7 @@ export function toFetch(people, counts, registry, now = new Date()) {
 }
 
 /** A model question. LLM_BY_HAND writes it to asks/ (a developer answers it with a subscription tool) and returns null. */
-async function ask(job, waiting, key, q) {
+export async function ask(job, waiting, key, q) {
   if (!process.env.LLM_BY_HAND) return askJson(job.L, q);
   const dir = job.sub('asks'); const stem = path.join(dir, `${key}-${sha1(q.system + q.user).slice(0, 8)}`);
   if (fs.existsSync(stem + '.json')) return parseJson(fs.readFileSync(stem + '.json', 'utf8'));
@@ -129,10 +131,10 @@ async function pickVideos(job, wanted, registry) {
 }
 
 /** Short stretches of each picked video into work/fetched/<name>; kept, so a re-run or a re-cut downloads nothing. */
-async function download(job, p, videos) {
+async function download(job, p, videos, { parts = COVER.parts, perClip = 4 } = {}) {
   const dir = mkdir(path.join(CFG.root, 'work', 'fetched', slug(p.name)));
   const got = []; const errors = [];
-  const source = (v, file) => ({ file, videoId: v.id, title: v.title, channel: v.channel, people: [], shows: `searched for ${p.name}`, shots: [], perClip: 4 });
+  const source = (v, file) => ({ file, videoId: v.id, title: v.title, channel: v.channel, people: [], shows: `searched for ${p.name}`, shots: [], perClip });
   await pool(videos, 3, async (v) => {
     if (v.stored) {
       const files = await cutStored(v, dir);
@@ -140,7 +142,7 @@ async function download(job, p, videos) {
       for (const file of files) { writeJson(file.replace(/mp4$/, 'json'), { videoId: v.id, title: v.title, channel: v.channel, person: p.name }); got.push(source(v, file)); }
       return;
     }
-    for (const [i, part] of COVER.parts.entries()) {
+    for (const [i, part] of parts.entries()) {
       const stem = path.join(dir, `${v.id}.${i}`);
       if (Number(part.split('-')[0].slice(1)) >= v.seconds - 10) continue;
       if (!fs.existsSync(stem + '.mp4')) {
@@ -159,7 +161,7 @@ async function download(job, p, videos) {
  * Download, cut, label and add one name. Returns { added, short } (short: downloads failed and little came of it, so it is
  * searched again next time), or null when nothing could be done.
  */
-async function addOne(job, waiting, pack, p, videos) {
+async function addOne(job, waiting, pack, p, videos, { rule = personRule(p), from = 'auto', parts, perClip } = {}) {
   const dir = mkdir(path.join(job.dir, 'fetch', slug(p.name)));
   const doneFile = path.join(dir, 'result.json'); const done = readJson(doneFile);
   if (done) return done;
@@ -167,13 +169,13 @@ async function addOne(job, waiting, pack, p, videos) {
   const failedFile = path.join(dir, 'failed.json');
   let pieces = readJson(piecesFile);
   if (!pieces) {
-    const { got, failed } = await download(job, p, videos);
+    const { got, failed } = await download(job, p, videos, { parts, perClip });
     if (!got.length) return videos.length ? null : { added: 0 };
     const used = new Map(); pieces = (await pool(got, 3, (s) => cutSource(s, dir, used))).flatMap((x) => (Array.isArray(x) ? x : []));
     writeJson(failedFile, failed); writeJson(piecesFile, pieces);
   }
   if (!pieces.length) return { added: 0 };
-  const sheets = await makeSheets(dir, pieces, path.join(dir, 'q'), personRule(p));
+  const sheets = await makeSheets(dir, pieces, path.join(dir, 'q'), rule);
   const answers = new Map(); const before = waiting.length;
   const res = await pool(sheets, 3, async (s) => {
     const ans = await ask(job, waiting, `label-${slug(p.name)}`, { stage: 'label', effort: 'low', maxTokens: 16000, system: 'You label video pieces and answer with JSON only.', user: s.text, images: [{ path: s.jpg }] });
@@ -185,7 +187,7 @@ async function addOne(job, waiting, pack, p, videos) {
   for (const a of answers.values()) if (a.us === 'no' && (a.people || []).some((x) => canonical(x?.name) === p.name && x.proof !== 'title-only')) a.us = 'unsure';
   const { catalog } = toCatalog(pieces, answers);
   writeJson(path.join(dir, 'catalog-auto.json'), catalog);
-  const r = await addToPack(dir, `auto-${slug(p.name)}`, pack);
+  const r = await addToPack(dir, `${from}-${slug(p.name)}`, pack);
   const gained = r.added + r.upgraded;
   if (bad && !gained) return null;
   const out = { added: gained, short: readJson(failedFile, 0) > 0 && gained < COVER.passing };
@@ -236,4 +238,109 @@ export async function coverNames(job, parsed, pack = mainPack()) {
   }
   mkdir(pack); writeJson(registryFile, registry);
   return { names: people.map((p) => ({ name: p.name, mentions: p.mentions, held: after.get(p.name) || 0, added: results.get(p.name)?.added || 0 })) };
+}
+
+// ---- scenes: what the script needs to show besides people -----------------------------------------------------------------------------
+
+export const SCENES_SYSTEM = `You plan the footage for a narrated American street documentary watched by an urban, hip-hop audience. The narrator served 26
+years in federal prison. Every picture must show what is being said at that moment, and the viewers want gritty, real pictures with action.
+List the kinds of shots this script needs that do not show a named person: the things, places and actions it actually says (inside a prison cell, a
+steel cell door, an officer's keys, a police arrest, a courtroom, a street corner at night, luxury cars, jewelry, friends arguing, a mother and child,
+a man alone thinking) and the gritty street pictures that fit its lines. No weapons pointed at anyone, no violence, no drug use.
+For each: "name" (2 to 5 words), "match" (3 to 8 short lower-case phrases that a one-sentence description of such a shot would contain; specific ones,
+never a single common word like "man" or "street"), "need" (how many different shots this video can use, 6 to 30), "searches" (3 YouTube searches that
+find real United States footage of it: documentary, news, b-roll), "keep" (one sentence: what a kept shot shows).
+At most ${SCENES.max} kinds, the most needed first.
+Answer with JSON only: {"scenes":[{"name":"","match":[""],"need":12,"searches":[""],"keep":""}]}`;
+
+export const SCENE_PICK_SYSTEM = `You choose YouTube videos to cut short silent shots from. For each scene pick up to ${SCENES.videos} ids from its list, fewer when fewer
+are any good. Good ones SHOW the scene in real United States footage: documentaries, TV news, police body cameras, b-roll, official music videos.
+Skip talking heads, podcasts, reaction and commentary videos, movie or TV drama, games, AI or animated videos, slideshows and lyric videos.
+Answer with JSON only: {"picks":{"<scene name>":["id"]}}`;
+
+const sceneRule = (s) => `
+This sheet was fetched to show: ${s.name}. Wanted: ${s.keep} A clear shot of it is meaningful even without a person (an empty cell, a steel door, a bunk,
+keys, a car, jewelry): keep it. Everything listed above is still left out.
+`;
+
+/** How many unnamed pieces of the library already show a scene. */
+export function sceneHeld(scene, assets) {
+  // a phrase fits when the shot has two of its telling words, in any order ("men outside corner store": "corner" and "store")
+  const word = (w) => w.replace(/(es|s)$/, '');
+  const phrases = (scene.match || []).map((m) => norm(m).split(' ').filter((w) => w.length >= 3 && !SMALL.has(w)).map(word)).filter((p) => p.length);
+  return assets.filter((a) => {
+    if (a.kind === 'soundbite' || (a.people || []).length) return false;
+    const has = new Set(norm(`${a.desc} ${(a.tags || []).join(' ')}`).split(' ').map(word));
+    return phrases.some((p) => p.filter((w) => has.has(w)).length >= Math.min(2, p.length));
+  }).length;
+}
+const SMALL = new Set(['the', 'and', 'with', 'his', 'her', 'their', 'for', 'from', 'into', 'over', 'man', 'men', 'two', 'people', 'person']);
+
+/** The scenes the library is short of, the shortest first; one searched lately is left alone. */
+export function scenesToFetch(scenes, assets, registry, now = new Date()) {
+  const out = [];
+  for (const s of scenes) {
+    const name = String(s?.name || '').trim(); const need = Math.min(30, Number(s?.need) || 0); const last = registry[slug(name)]?.fetched;
+    if (!slug(name) || !need || (last && days(last, now) < SCENES.retry)) continue;
+    const have = sceneHeld(s, assets);
+    if (have < need) out.push({ name, need, have, match: s.match || [], searches: (s.searches || []).map(String).slice(0, 3), keep: String(s.keep || name).slice(0, 200) });
+  }
+  return out.sort((a, b) => a.have / a.need - b.have / b.need).slice(0, SCENES.max);
+}
+
+async function pickScenes(job, wanted, registry) {
+  const cacheFile = path.join(job.sub('fetch'), 'scene-search.json');
+  const lists = readJson(cacheFile) || await pool(wanted, 3, async (s) => {
+    const seen = new Set(registry[slug(s.name)]?.videos || []); const found = new Map();
+    for (const q of s.searches.length ? s.searches : [`${s.name} documentary b-roll`]) {
+      for (const v of await search(q, COVER.results)) {
+        if (!seen.has(v.id) && !isHost(`${v.title} ${v.channel}`) && v.seconds >= COVER.minSeconds && v.seconds <= COVER.maxSeconds) found.set(v.id, v);
+      }
+    }
+    return { s, videos: [...found.values()].slice(0, 20) };
+  });
+  if (lists.every((l) => l?.videos)) writeJson(cacheFile, lists);
+  const some = lists.filter((l) => l?.videos?.length);
+  if (!some.length) return [];
+  const waiting = [];
+  const ans = await ask(job, waiting, 'scene-pick', { stage: 'scene-pick', effort: 'low', maxTokens: 8000, system: SCENE_PICK_SYSTEM, user: some.map((l) => `SCENE: ${l.s.name} (${l.s.keep})\n${l.videos.map((v) => `${v.id} | ${v.channel} | ${v.seconds}s | ${v.title}`).join('\n')}`).join('\n\n') });
+  stopIfWaiting(job, waiting);
+  const picks = new Map(Object.entries(ans?.picks || {}).map(([k, v]) => [norm(k), new Set(v)]));
+  // one video serves one scene
+  const taken = new Set();
+  return some.map((l) => ({ s: l.s, videos: l.videos.filter((v) => picks.get(norm(l.s.name))?.has(v.id) && !taken.has(v.id)).slice(0, SCENES.videos).map((v) => { taken.add(v.id); return v; }) }));
+}
+
+/** The step's second half: after it, the library has shots of the things this script says, as far as YouTube gave them. */
+export async function coverScenes(job, parsed, pack = mainPack()) {
+  const registryFile = path.join(pack, 'scenes.json'); const registry = readJson(registryFile, {});
+  const planFile = path.join(job.sub('fetch'), 'scene-plan.json'); const saved = readJson(planFile);
+  let wanted = saved?.wanted;
+  if (!wanted) {
+    const text = parsed.sections.map((s) => `## ${s.title}\n${s.items.map((i) => i.text || '').filter(Boolean).join('\n')}`).join('\n\n');
+    const waiting = [];
+    const ans = await ask(job, waiting, 'scenes', { stage: 'scenes', effort: 'medium', maxTokens: 12000, system: SCENES_SYSTEM, user: `TITLE: ${parsed.title}\n\n${text}` });
+    stopIfWaiting(job, waiting);
+    wanted = scenesToFetch(ans?.scenes || [], held(pack), registry);
+  }
+  job.log(`scenes: ${wanted.length} the library is short of${wanted.length ? ` (${wanted.map((s) => `${s.name} ${s.have}/${s.need}`).join(', ')})` : ''}`);
+  if (!wanted.length) return [];
+  if (freeGb(pack) < Number(process.env.FOOTAGE_MIN_FREE_GB || COVER.minFreeGb)) { job.warn('not enough disk space to fetch new footage'); return []; }
+  const picked = saved?.picked || await pickScenes(job, wanted, registry);
+  writeJson(planFile, { wanted, picked });
+  const waiting = []; const out = []; const today = new Date().toISOString().slice(0, 10); let done = 0;
+  for (const { s, videos } of picked) {
+    job.progress(`new footage ${++done}/${picked.length}: ${s.name}`);
+    const name = `scene ${s.name}`;
+    try {
+      const r = await addOne(job, waiting, pack, { name }, videos, { rule: sceneRule(s), from: 'auto', parts: SCENES.parts, perClip: SCENES.perClip });
+      if (!r) continue;
+      out.push({ name: s.name, had: s.have, added: r.added });
+      if (!r.short) registry[slug(s.name)] = { name: s.name, fetched: today, videos: [...new Set([...(registry[slug(s.name)]?.videos || []), ...videos.map((v) => v.id)])] };
+    } catch (e) { if (e instanceof CapError) throw e; job.warn(`${s.name}: new footage failed (${String(e.message).slice(0, 200)})`); }
+  }
+  writeJson(registryFile, registry);
+  stopIfWaiting(job, waiting);
+  job.log(`scenes: ${out.reduce((n, x) => n + x.added, 0)} new shots added`);
+  return out;
 }

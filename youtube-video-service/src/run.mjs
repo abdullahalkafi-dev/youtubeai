@@ -11,7 +11,10 @@
 //     --pack /vs/work/pack/<name>         word-synced pictures from a footage pack (steps/beats.mjs): no searches, no look step;
 //                                         soundbites.json in the job folder may say which spoken clip follows which line
 //     VIDEO_PACK (env)                    the pack used when --pack is not given; /vs/work/pack/main = the main library
-//     AUTO_FETCH=off (env)                with the main library, names it lacks are no longer fetched (steps/cover.mjs)
+//     AUTO_FETCH=off (env)                with the main library, names and scenes it lacks are no longer fetched (steps/cover.mjs)
+//     SCENE_FETCH=off (env)               names are still fetched, scenes (cells, arrests, cars) are not
+//     PICTURE_CHECK=off (env)             no second look at each picture against its words (steps/beats.mjs)
+//     EYE_CHECK=off (env)                 no look at the frames of the chosen shots (steps/eye.mjs)
 // Order (docs/auto-video/08): script, cover (main library only), plan, footage, look, choose (clips with sound), voice, place, edit, render, qa, deliver.
 // Env: OPENAI_API_KEY (Sol, Whisper), ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID, MONGO_URI, CAP_USD (default 6, voice included),
 //      VOICE_PROVIDER (elevenlabs | piper), SOUND_DIR (default /vs/work: beats and effects from tools/make-sounds.mjs).
@@ -71,7 +74,10 @@ try {
     await step('cover', async () => {
       const { mainPack } = await import('./pack.mjs');
       if (process.env.AUTO_FETCH === 'off' || path.resolve(packDir) !== mainPack()) return { names: [] };
-      return (await import('./steps/cover.mjs')).coverNames(job, parsed);
+      const { coverNames, coverScenes } = await import('./steps/cover.mjs');
+      const names = await coverNames(job, parsed);
+      // then the things the script says (cells, arrests, cars), fetched when the library is short of them
+      return process.env.SCENE_FETCH === 'off' ? names : { ...names, scenes: await coverScenes(job, parsed) };
     });
     beats = await import('./steps/beats.mjs'); assets = await beats.preparePack(job, packDir);
   }
@@ -98,7 +104,7 @@ try {
   const { makeVoice } = await import('./steps/voice.mjs');
   const voice = await step('voice', () => makeVoice(job, parsed, choose.sound));
   const { placeClips } = await import('./steps/place.mjs');
-  const place = await job.step('place', () => (packDir ? beats.placeBeats(job, parsed, voice, assets, choose.sound) : placeClips(job, parsed, plan, voice, choose)));
+  const place = await job.step('place', () => (packDir ? beats.placeBeats(job, parsed, voice, assets, choose.sound, path.resolve(packDir)) : placeClips(job, parsed, plan, voice, choose)));
   const { awaitsEye, contactSheets } = await import('./steps/place.mjs');
   if (awaitsEye(job.dir)) {
     await contactSheets(job, place);

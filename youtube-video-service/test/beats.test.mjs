@@ -1,7 +1,7 @@
 // Word-synced pictures from a footage pack: the times of the beats and which picture may be used again.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BEAT, slotTimes, fill, lively, liveStarts, narrationRuns, pickSound, subjects, mentioned, menuFor } from '../src/steps/beats.mjs';
+import { BEAT, slotTimes, fill, mend, placeOf, lively, liveStarts, narrationRuns, pickSound, subjects, mentioned, menuFor } from '../src/steps/beats.mjs';
 import { canonical, namedIn } from '../src/names.mjs';
 import { cutIn } from '../src/steps/edit.mjs';
 
@@ -110,4 +110,38 @@ test('a person is found under the name the script uses, and a common word is not
   assert.equal(canonical('Dr. Guy Fisher'), 'Guy Fisher');
   assert.equal(canonical('Sean Combs (Diddy)'), 'Diddy');
   assert.deepEqual(namedIn('Nicky Barnes and Frank Lucas: phone call'), ['Nicky Barnes']);
+});
+
+test('the picture asked for comes first, also when it is calm or was shown before', () => {
+  const calm = asset('cell', { tags: ['cell'], motion: [0.1, 0.1, 0.1, 0.1] });
+  const other = asset('van', { tags: ['prison', 'cell'], desc: 'Correction van at a prison' });
+  const slots = [[0, 'cell'], [15, 'van'], [30, 'cell']].map(([t, id]) => ({ start: t, end: t + 2, text: 'cell', want: [id] }));
+  const stats = fill(slots, [calm, other]);
+  assert.deepEqual(slots.map((s) => s.asset.id), ['cell', 'van', 'cell']);
+  assert.equal(stats.asWished, 3);
+});
+
+test('a stand-in for a cell picture is also inside a cell', () => {
+  const cell = (id) => asset(id, { tags: ['prison', 'cell'], desc: 'Bunk in a cell' });
+  const outside = asset('wall', { tags: ['prison', 'police'], desc: 'Prison fence and guard tower', quality: 5 });
+  assert.equal(placeOf(outside), 'outside');
+  assert.equal(placeOf(cell('a')), 'cell');
+  assert.equal(placeOf(asset('p', { tags: ['phone-scrolling'], desc: 'A hand holds a cell phone' })), '');
+  const slots = [0, 2, 4].map((t) => ({ start: t, end: t + 2, text: 'cell', want: ['c1'] }));
+  fill(slots, [cell('c1'), cell('c2'), outside]);
+  for (const s of slots) assert.equal(placeOf(s.asset), 'cell');
+});
+
+test('the picture check only changes a picture to one that may be shown there', () => {
+  const assets = [asset('a'), asset('b'), asset('c'), asset('d')];
+  const slots = [{ start: 0, end: 1, asset: assets[0] }, { start: 1, end: 2, asset: assets[1] }];
+  assert.equal(mend(slots, [{ n: 1, ids: ['b', 'nope', 'c'] }, { n: 9, ids: ['d'] }, { n: 2, ids: ['d'] }], assets, (a) => a.id !== 'd'), 1);
+  assert.deepEqual(slots.map((s) => s.asset.id), ['c', 'b']);
+});
+
+test('the eye leaves out talkers, blur and every shot of a subtitled video, but not the named person speaking', async () => {
+  const { judged } = await import('../src/steps/eye.mjs');
+  const a = asset('a', { source_url: 'v1' }), b = asset('b', { people: [{ name: 'Guy Fisher' }] }), c = asset('c', { source_url: 'v2' }), d = asset('d', { source_url: 'v2' });
+  const out = judged([a, b, c], { bad: [{ n: '1', why: 'talker' }, { n: 2, why: 'talker' }, { n: '3', why: 'subtitles' }, { n: 9, why: 'blurry' }, { n: 1, why: 'ugly' }] }, [a, b, c, d]);
+  assert.deepEqual(out, { a: 'talker', b: '', c: 'subtitles', d: 'subtitles' });
 });

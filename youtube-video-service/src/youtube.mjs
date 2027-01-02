@@ -3,6 +3,7 @@
 // only the reel service writes), as a temporary copy that is deleted afterwards. Cookies are never logged.
 //   YTDLP       the downloader when it is not on the path, e.g. "python|-m|yt_dlp"
 //   YT_LOGIN    "off" never uses the shared login
+//   YT_LOGIN_MAX  downloads with the shared login in one job (default 60): the reels depend on that login
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,16 +40,17 @@ async function sharedCookies() {
   finally { await c.close(); }
 }
 
-let needLogin = false;
+let needLogin = false; let withLogin = 0;
 /** Runs one download without a login, and again with the shared one when YouTube refuses. */
 async function asVisitorFirst(args, timeoutMs) {
   if (!needLogin) {
     const r = await ytdlp(['--no-cookies', ...args], timeoutMs);
     if (r.code === 0 || !REFUSED.test(r.err)) return r;
   }
+  if (withLogin >= Number(process.env.YT_LOGIN_MAX || 60)) return { code: 1, err: 'ERROR: the login download limit of one video is reached' };
   const text = await sharedCookies();
   if (!text) return { code: 1, err: 'ERROR: YouTube asks for a login and none is available' };
-  needLogin = true;
+  needLogin = true; withLogin++;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytc-'));
   try {
     const file = path.join(dir, 'cookies.txt'); fs.writeFileSync(file, text, { mode: 0o600 });

@@ -4,10 +4,10 @@
 // Output has the shape of the place step, so edit and render work unchanged.
 import fs from 'node:fs';
 import path from 'node:path';
-import { askJson, sh, pool, sha1, transcribe, fmtT } from '../lib.mjs';
+import { askJson, sh, pool, sha1, transcribe, fmtT, CapError } from '../lib.mjs';
 import { canonical, calledBy, learn } from '../names.mjs';
 
-export const BEAT = { lead: 0.08, min: 0.6, named: 0.45, max: 1.9, split: 1.2, apart: 25, maxUses: 3, sceneUses: 2, perSource: 14, photoSeconds: 4, still: 1.5, cutaway: 1.6, menu: 800, menuPerson: 160 };
+export const BEAT = { lead: 0.08, min: 0.6, named: 0.45, max: 1.9, split: 1.2, apart: 25, again: 10, checkMenu: 400, checkPerson: 40, maxUses: 3, sceneUses: 2, perSource: 14, photoSeconds: 4, still: 1.5, cutaway: 1.6, menu: 800, menuPerson: 160 };
 
 export const youtubeId = (u) => /(?:youtu\.be\/|[?&]v=|shorts\/)([\w-]{11})/.exec(String(u || ''))?.[1] || '';
 const norm = (s) => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -94,7 +94,7 @@ export function mentioned(names, text) {
  * The pieces listed to the model for one part of the script. A large library does not fit one question: each person keeps their
  * best pieces, and the general scenery is taken tag by tag, the tags this part talks about first.
  */
-export function menuFor(assets, who, text, cap = BEAT.menu) {
+export function menuFor(assets, who, text, cap = BEAT.menu, perPerson = BEAT.menuPerson) {
   if (assets.length <= cap) return assets;
   const words = new Set(norm(text).split(' ').map((w) => w.replace(/s$/, '')));
   const about = (a) => a.tags.filter((t) => norm(t).split(' ').some((w) => words.has(w.replace(/s$/, '')))).length;
@@ -105,7 +105,7 @@ export function menuFor(assets, who, text, cap = BEAT.menu) {
     const name = who.get(a.id)?.[0]; const into = name ? people : scenes; const key = name || a.tags[0] || '';
     into.set(key, [...(into.get(key) || []), a]);
   }
-  const out = [...people.values()].flatMap((list) => best(list).slice(0, BEAT.menuPerson));
+  const out = [...people.values()].flatMap((list) => best(list).slice(0, perPerson));
   const queues = [...scenes.values()].map(best).sort((a, b) => worth(b[0]) - worth(a[0]) || String(a[0].id).localeCompare(String(b[0].id)));
   for (let i = 0; out.length < cap && queues.some((q) => i < q.length); i++) for (const q of queues) if (i < q.length && out.length < cap) out.push(q[i]);
   const keep = new Set(out);
@@ -166,6 +166,9 @@ const line = (a) => `${a.id} | ${a.kind} | ${a.people.map((p) => p.name).join(',
 
 export const SYSTEM = `You are the picture editor of a fast American street documentary channel (the style of "Rap Daily"). The narrator, a man who served 26 years
 in US federal prison, is heard and never shown. The viewer must SEE each thing at the moment it is SAID.
+The audience is urban and listens to hip-hop. Whenever it fits the words, pick gritty, real pictures with action in them (street corners, housing
+blocks, crews, police stops and arrests, courtrooms, cells, cars, jewelry, night life, rap performances) over calm office, park, classroom or stock
+pictures.
 
 You get the footage list and the narration as numbered words. Cut the narration into beats. A beat starts at one word and shows one picture.
 - The video must feel busy and exactly in step: many short pictures, each changing on its word.
@@ -173,19 +176,21 @@ You get the footage list and the narration as numbered words. Cut the narration 
   "prison cell" at "prison"). Beats are usually 2 to 4 words, never more than 5. Word 0 always starts a beat.
 - A named person: show that person (the "people" column). Never show one named person for another. "a man", "you", "somebody" may be an unnamed person.
 - Otherwise show exactly the thing said. Prefer a moving clip over a photo, people in action over empty places, close and clear over wide and dull.
+- Words about a cell, bunk, tier, steel door, bars or toilet show the INSIDE of a jail or prison: never a building from outside, a bus or a van.
 - Words about time inside show prison, never a famous person partying. Words about home and family show family. Neighborhood and brotherhood mean
   American, Black urban life. Lines with no concrete thing get a picture with the right feeling.
 - A list ("pride, anger, fear") gets one beat per item when each is at least 2 words apart, else one beat for the group.
-- Lines about the narrator himself, the viewer, or life in general never show a famous person: use unnamed people.
-- Advice and abstract words: a person doing the closest everyday thing (thinking alone, talking seriously, reading, working, with family). No party,
+- Lines about the narrator himself, the viewer, or life in general never show a famous person: use unnamed people (unnamed performers, crews, cars
+  and jewelry are fine on lines about money, success, music or night life).
+- Advice and abstract words: a person doing the closest everyday thing in a real city setting (thinking alone, talking seriously, working, with family). No party,
   concert, smiling selfie or celebration on a serious line. Comments, likes, sharing, live chat: hands on a phone. His platform or show: a microphone or studio.
 - Never a number, date or sign on screen that contradicts what is said; a piece marked (TV text on screen) only where that text cannot mislead.
 - Vary: do not repeat a picture in nearby beats; use many different ones.
-For each beat: "w" = the word number, "a" = best footage id, "b" = 3 other ids that also fit (used if "a" was just shown, or to split a long beat).
+For each beat: "w" = the word number, "a" = best footage id, "b" = 5 other ids that show the same thing (used if "a" was just shown, or to split a long beat).
 "pop": one or two of the words spoken in this beat, in capitals, shown big on screen at that moment ("26 YEARS", "GUILTY", "$100 MILLION"). Only for
 a number, money, a verdict or the one strong word of a thought; about one beat in six; otherwise empty.
 "tag": ONLY when the beat introduces a person by name, a place, a year or a big number for the first time: 1-3 words in capitals ("LIL DURK", "26 YEARS").
-Answer with JSON only: {"beats":[{"w":0,"a":"id","b":["id","id","id"],"tag":"","pop":""}]}`;
+Answer with JSON only: {"beats":[{"w":0,"a":"id","b":["id","id","id","id","id"],"tag":"","pop":""}]}`;
 
 /** From the model's beats to slot times: on the word, never shorter than BEAT.min, long ones split with the spare pictures. */
 export function slotTimes(run, beats) {
@@ -220,38 +225,82 @@ export function slotTimes(run, beats) {
   return out;
 }
 
-/** One picture for every slot: the wished ones first, then the closest look-alike; not again within BEAT.apart seconds. */
+/** Where a picture is, as far as prison words care: 'cell', 'inside' (elsewhere behind the walls), 'outside' or '' (not about prison). */
+export function placeOf(a) {
+  const t = `${(a.tags || []).join(' ')} ${a.desc || ''}`.toLowerCase();
+  if (/\b(cells?(?![ -]?phones?)|cell-door|bunks?)\b/.test(t)) return 'cell';
+  if (/\b(inmates?|dayroom|cellblock|prison yard|prison-yard|jail dorm|visiting room)\b/.test(t)) return 'inside';
+  if (/\b(prison|jail|correction|corrections|detention)\b/.test(t)) return 'outside';
+  return '';
+}
+
+/** A stand-in never takes the viewer out of the place that was asked for: a cell stays a cell, inside stays inside. */
+const staysPut = (first, a) => {
+  const want = first ? placeOf(first) : '';
+  return want === 'cell' ? placeOf(a) === 'cell' : want === 'inside' ? ['cell', 'inside'].includes(placeOf(a)) : true;
+};
+
+/**
+ * One picture for every slot. The picture asked for comes first, also when it is calm (every shot gets a camera move) or was
+ * shown before; only then one like it; never one from another place.
+ */
 export function fill(slots, assets, ok = () => true) {
   const byId = new Map(assets.map((a) => [a.id, a])); const uses = new Map(); const perSource = {};
   const source = (a) => a.source_url || a.id;
   const limit = (a) => (a.people.length ? BEAT.maxUses : BEAT.sceneUses);
+  const times = (a) => (uses.get(a.id) || []).length;
   const free = (a, s, gap) => a.kind !== 'soundbite' && !a.bad && ok(a, s) && a.seconds + 0.05 >= s.end - s.start && !(uses.get(a.id) || []).some((t) => Math.abs(t - s.start) < gap);
-  const strict = (a, s) => lively(a) && free(a, s, BEAT.apart) && (uses.get(a.id) || []).length < limit(a) && (perSource[source(a)] || 0) < BEAT.perSource;
-  let relaxed = 0; let prev = null;
+  const strict = (a, s) => lively(a) && free(a, s, BEAT.apart) && times(a) < limit(a) && (perSource[source(a)] || 0) < BEAT.perSource;
+  let relaxed = 0; let asWished = 0; let prev = null;
   for (const s of slots) {
     // a wish that is not allowed here still says what kind of picture was meant: something like it, without that person
     const asked = s.want.map((id) => byId.get(id)).filter(Boolean);
     const wished = asked.filter((a) => ok(a, s));
-    const first = wished[0] || (asked[0] && { people: [], tags: asked[0].tags });
-    const alike = (a) => (!first ? 0 : (a.people.some((p) => first.people.some((q) => q.name === p.name)) ? 100 : 0) + a.tags.filter((t) => first.tags.includes(t)).length * 10) + a.quality + (a.kind === 'clip' ? 3 : 0) - (uses.get(a.id) || []).length * 4;
+    const first = wished[0] || (asked[0] && { people: [], tags: asked[0].tags, desc: asked[0].desc });
+    const alike = (a) => (!first ? 0 : (a.people.some((p) => first.people.some((q) => q.name === p.name)) ? 100 : 0) + a.tags.filter((t) => first.tags.includes(t)).length * 10) + a.quality + (a.kind === 'clip' ? 3 : 0) - times(a) * 4;
     // never another person than the wished one
     const sameWho = (a) => !first || (first.people.length ? a.people.some((p) => first.people.some((q) => q.name === p.name)) : !a.people.length);
-    const near = () => assets.filter((a) => sameWho(a)).sort((a, b) => alike(b) - alike(a));
-    // a fresh picture first: the wished one, then an unused one of the same person or the same two things; only then a second showing
-    const times = (a) => (uses.get(a.id) || []).length;
+    const near = () => assets.filter((a) => sameWho(a) && staysPut(first, a)).sort((a, b) => alike(b) - alike(a));
     const close = (a) => !first || (first.people.length ? sameWho(a) : a.tags.filter((t) => first.tags.includes(t)).length >= Math.min(2, first.tags.length || 2));
-    let pick = wished.find((a) => strict(a, s) && !times(a) && a.id !== prev) || near().find((a) => strict(a, s) && !times(a) && close(a) && a.id !== prev)
-      || wished.find((a) => strict(a, s) && a.id !== prev) || near().find((a) => strict(a, s) && alike(a) >= 10 && a.id !== prev);
+    const asks = (gap, most) => (a) => a.id !== prev && free(a, s, gap) && times(a) < most(a);
+    let pick = wished.find((a) => lively(a) && asks(BEAT.apart, () => 1)(a)) || wished.find(asks(BEAT.apart, () => 1))
+      || wished.find(asks(BEAT.apart, limit)) || wished.find(asks(BEAT.again, (a) => limit(a) + 1));
+    if (pick) asWished++;
+    pick ||= near().find((a) => strict(a, s) && !times(a) && close(a) && a.id !== prev) || near().find((a) => strict(a, s) && alike(a) >= 10 && a.id !== prev);
     if (!pick) {
       const least = () => near().sort((a, b) => times(a) - times(b) || alike(b) - alike(a)); // bending a rule: the least shown one
-      pick = least().find((a) => free(a, s, BEAT.apart) && times(a) < 2 && alike(a) >= 10 && a.id !== prev) || wished.find((a) => free(a, s, 6) && times(a) < 3 && a.id !== prev) || least().find((a) => free(a, s, 6) && a.id !== prev)
-        || (first?.people.length ? least().find((a) => free(a, s, 1) && a.id !== prev) : null) || assets.filter((a) => !a.people.length && free(a, s, 6) && a.id !== prev).sort((a, b) => times(a) - times(b) || alike(b) - alike(a))[0]; relaxed++; }
+      pick = least().find((a) => free(a, s, BEAT.again) && times(a) < 3 && alike(a) >= 10 && a.id !== prev) || wished.find((a) => free(a, s, 6) && a.id !== prev) || least().find((a) => free(a, s, 6) && a.id !== prev)
+        || (first && (first.people.length || ['cell', 'inside'].includes(placeOf(first))) ? least().find((a) => free(a, s, 1) && a.id !== prev) : null) // sooner again rather than another person or place
+        || assets.filter((a) => !a.people.length && free(a, s, 6) && a.id !== prev).sort((a, b) => Number(staysPut(first, b)) - Number(staysPut(first, a)) || times(a) - times(b) || alike(b) - alike(a))[0]; relaxed++; }
     if (!pick) throw new Error(`no picture for "${s.text}" at ${fmtT(s.start)}`);
-    const len = s.end - s.start; const n = (uses.get(pick.id) || []).length; const starts = liveStarts(pick, len);
+    const len = s.end - s.start; const n = times(pick); const starts = liveStarts(pick, len);
     s.asset = pick; s.in = +starts[n % starts.length].toFixed(3);
     uses.set(pick.id, [...(uses.get(pick.id) || []), s.start]); perSource[source(pick)] = (perSource[source(pick)] || 0) + 1; prev = pick.id;
   }
-  return { relaxed, used: uses.size };
+  return { relaxed, asWished, used: uses.size };
+}
+
+export const CHECK_SYSTEM = `You check the pictures of a fast street documentary before it is made. Each row is one picture on screen while the words in
+[brackets] are said; the words around them are context. Look for rows where a viewer would NOT see what is being said: the wrong place (words about
+a cell must show the inside of a cell, not a building, bus or van), the wrong thing or action, a picture that contradicts the words, or one only
+vaguely related while FOOTAGE holds a clearly closer one. For each such row give "ids": up to 3 footage ids that show it better, best first. Never
+put one named person for another, and no famous person on lines about the narrator, the viewer or life in general. Leave every good row out.
+Answer with JSON only: {"fix":[{"n":12,"ids":["id","id"]}]}`;
+
+/** Replace the pictures a check found off, where a better one may be shown there. Returns how many changed. */
+export function mend(slots, fixes, assets, ok = () => true) {
+  const byId = new Map(assets.map((a) => [a.id, a])); let mended = 0;
+  for (const f of fixes || []) {
+    const i = Number(f?.n) - 1; const s = slots[i]; if (!s?.asset) continue;
+    const others = (id) => slots.filter((x) => x !== s && x.asset?.id === id);
+    const better = (f.ids || []).map((id) => byId.get(id)).find((a) => a && a.id !== s.asset.id && a.kind !== 'soundbite' && !a.bad && ok(a, s)
+      && a.seconds + 0.05 >= s.end - s.start && a.id !== slots[i - 1]?.asset.id && a.id !== slots[i + 1]?.asset.id
+      && others(a.id).length < (a.people.length ? BEAT.maxUses : BEAT.sceneUses) + 1 && others(a.id).every((x) => Math.abs(x.start - s.start) >= BEAT.again));
+    if (!better) continue;
+    const starts = liveStarts(better, s.end - s.start);
+    s.asset = better; s.in = +starts[others(better.id).length % starts.length].toFixed(3); mended++;
+  }
+  return mended;
 }
 
 const shotOf = (a) => ({ file: a.file, videoId: youtubeId(a.source_url) || a.source_url || '', channel: a.channel || '', title: a.source_title || '', crop: a.crop || null });
@@ -271,7 +320,7 @@ export function cutawaysFor(sound, assets, who, slots, want = 8) {
   return out;
 }
 
-export async function placeBeats(job, parsed, voice, assets, sound = []) {
+export async function placeBeats(job, parsed, voice, assets, sound = [], pack = null) {
   const usable = assets.filter((a) => a.kind !== 'soundbite' && !a.bad);
   const who = subjects(usable);
   const sectionText = new Map(parsed.sections.map((s) => [s.n, `${s.title} ${s.items.map((i) => i.text || '').join(' ')}`]));
@@ -304,14 +353,48 @@ export async function placeBeats(job, parsed, voice, assets, sound = []) {
   // ban.json of the job: pieces not to use in this video after a look (e.g. other people's podcast hosts, who read as the narrator)
   const ban = new Set(job.load('ban') || []);
   const fits = (a, s) => !ban.has(a.id) && allowed(a, s.section) && mentioned(who.get(a.id) || [], `${titles.get(s.section) || ''} ${s.near}`);
-  const stats = fill(slots, usable, fits);
+  // the frames of what the video wants are looked at first, so that a talking head, a blur or subtitles never get in (EYE_CHECK=off skips it)
+  const byId = new Map(usable.map((a) => [a.id, a]));
+  let looked = {};
+  const look = async (list) => { if (pack && process.env.EYE_CHECK !== 'off') looked = await (await import('./eye.mjs')).lookAtShots(job, pack, list.filter(Boolean), usable); };
+  await look(slots.flatMap((s) => s.want.map((id) => byId.get(id))));
+  const clean = (a, s) => !looked[a.id] && fits(a, s);
+  let stats;
+  // a stand-in that was not asked for may be new to the eye: look, and place again without what fails
+  for (let round = 0; round < 3; round++) {
+    stats = fill(slots, usable, clean);
+    await look(slots.map((s) => s.asset));
+    if (!slots.some((s) => looked[s.asset.id])) break;
+  }
+  if (slots.some((s) => looked[s.asset.id])) stats = fill(slots, usable, clean);
+  // a second look: every picture against its words, and the ones that are off are replaced (PICTURE_CHECK=off skips it)
+  let mended = 0;
+  if (process.env.PICTURE_CHECK !== 'off') {
+    const number = new Map(slots.map((s, i) => [s, i + 1]));
+    const rows = (part) => part.map((s) => { const i = number.get(s) - 1; return `${i + 1} | ${slots.slice(Math.max(0, i - 2), i).map((x) => x.text).join(' ')} [${s.text}] ${slots.slice(i + 1, i + 3).map((x) => x.text).join(' ')} | ${s.asset.id}: ${s.asset.desc}`; }).join('\n');
+    const answers = await pool(runs, 3, async (run, n) => {
+      const catalog = menuFor(usable.filter((a) => allowed(a, run.section) && !looked[a.id]), who, sectionText.get(run.section), BEAT.checkMenu, BEAT.checkPerson).map(line).join('\n');
+      const system = `${CHECK_SYSTEM}\n\nFOOTAGE (id | kind | people | tags | action | mood | what is seen)\n${catalog}`;
+      const user = `VIDEO: ${parsed.title}\nSECTION: ${parsed.sections.find((s) => s.n === run.section)?.title || ''}\n\nROWS (n | words | picture)\n${rows(parts[n])}`;
+      if (!hand) return (await askJson(job.L, { stage: 'check', effort: 'low', maxTokens: 20000, system, user })).fix;
+      const key = `check-${String(n + 1).padStart(2, '0')}-${sha1(system + user).slice(0, 8)}`; const file = path.join(hand, key + '.json');
+      if (!fs.existsSync(file)) { fs.writeFileSync(path.join(hand, key + '.txt'), `${system}\n\n${user}\n`); waiting.push(key); return []; }
+      const raw = fs.readFileSync(file, 'utf8'); return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).fix;
+    });
+    if (waiting.length) throw new Error(`${waiting.length} questions wait for an answer in ${hand}`);
+    const failed = answers.find((a) => a?.error);
+    if (failed) { if (/cost cap/.test(failed.error)) throw new CapError(failed.error); job.warn(`some pictures were not checked (${failed.error.slice(0, 160)})`); }
+    const fixes = answers.flatMap((a) => (Array.isArray(a) ? a : []));
+    await look(fixes.flatMap((f) => (f?.ids || []).map((id) => byId.get(id))));
+    mended = mend(slots, fixes, usable, clean);
+  }
   const tagged = new Set(); const overlays = []; let lastPop = -10; const popped = new Map();
   const swap = job.load('swap') || {};
   const everybody = [...new Set(usable.flatMap((a) => a.people.map((p) => p.name)))];
   const out = slots.map((s, i) => {
     const id = `t${i + 1}`;
     // swap.json of the job: pictures replaced after a look ({ "t12": "<pack id>" })
-    const other = swap[id] && usable.find((x) => x.id === swap[id] && x.seconds + 0.05 >= s.end - s.start && fits(x, s));
+    const other = swap[id] && usable.find((x) => x.id === swap[id] && x.seconds + 0.05 >= s.end - s.start && fits(x, s)); // a person's own choice is taken as it is
     const a = other || s.asset; if (other) s.in = +liveStarts(other, s.end - s.start)[0].toFixed(3);
     const tag = String(s.tag || '').trim().toUpperCase();
     const named = everybody.filter((n) => mentioned([n], tag));
@@ -326,9 +409,9 @@ export async function placeBeats(job, parsed, voice, assets, sound = []) {
   });
   const sec = out.map((s) => s.end - s.start).sort((a, b) => a - b);
   const clips = out.filter((s) => usable.find((a) => a.id === s.shot.key)?.kind === 'clip').length;
-  job.log(`beats: ${out.length} pictures, middle length ${sec[sec.length >> 1]?.toFixed(2)} s, longest ${sec[sec.length - 1]?.toFixed(2)} s, ${stats.used} different, ${Math.round((100 * clips) / out.length)}% moving, ${stats.relaxed} where the reuse rule had to bend`);
-  const cutaways = cutawaysFor(sound, assets.filter((a) => a.kind !== 'soundbite'), subjects(assets), slots);
-  return { slots: out, overlays, cutaways, chapters: {}, funnel: { slots: out.length, used: stats.used, clips, relaxed: stats.relaxed } };
+  job.log(`beats: ${out.length} pictures, middle length ${sec[sec.length >> 1]?.toFixed(2)} s, longest ${sec[sec.length - 1]?.toFixed(2)} s, ${stats.used} different, ${Math.round((100 * clips) / out.length)}% moving, ${stats.asWished} as asked, ${stats.relaxed} where the reuse rule had to bend, ${mended} changed by the picture check`);
+  const cutaways = cutawaysFor(sound, assets.filter((a) => a.kind !== 'soundbite' && !looked[a.id]), subjects(assets), slots);
+  return { slots: out, overlays, cutaways, chapters: {}, funnel: { slots: out.length, used: stats.used, clips, relaxed: stats.relaxed, asWished: stats.asWished, mended } };
 }
 
 export async function preparePack(job, dir) {

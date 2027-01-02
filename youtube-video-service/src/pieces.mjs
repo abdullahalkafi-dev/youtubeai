@@ -54,7 +54,8 @@ export const PROMPT = `You label short video pieces for a footage library. The l
 in federal prison talks about prison, street life, family, change, and people in the news. Each row of the picture shows TWO pieces; each piece is
 three frames (start, middle, end) with its number on the first frame. Look at every piece.
 
-keep=false for: a cartoon, game or AI-made picture; a title card, end screen, text graphic or slideshow of text; big burnt-in captions; a stock or
+keep=false for: a cartoon, game or AI-made picture; a title card, end screen, text graphic or slideshow of text; big burnt-in captions or subtitles
+(look at the bottom of every frame); a person in an interview, facing the camera or an interviewer and speaking, unless they are the named person; a stock or
 agency watermark across the picture; blurry or very dark; a movie or TV drama scene; clearly outside the United States; graphic violence, dead
 bodies, a gun pointed at the camera; an UNNAMED person talking to the camera or into a microphone (a viewer would take them for our narrator);
 a plain wall, sky or object with no clear meaning; anything where the picture changes to another shot inside the piece.

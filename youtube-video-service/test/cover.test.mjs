@@ -69,3 +69,18 @@ test('a stored video about the name is found, never the narrator\'s own', () => 
   const got = heldMatches(docs, 'Lil Durk', ['lil durk', 'durk']);
   assert.deepEqual(got.map((v) => [v.id, v.stored, v.at]), [['ccccccccccc', 'hd.mp4', [42]], ['aaaaaaaaaaa', 'src.mp4', []]]);
 });
+
+test('a scene is fetched only when the library is short of it and it was not searched lately', async () => {
+  const { sceneHeld, scenesToFetch } = await import('../src/steps/cover.mjs');
+  const assets = [
+    { kind: 'clip', desc: 'Man sits on a bunk in a small cell', tags: ['prison', 'cell'], people: [] },
+    { kind: 'clip', desc: 'Two steel cell doors close', tags: ['cell-door'], people: [] },
+    { kind: 'clip', desc: 'A hand holds a cell phone', tags: ['phone'], people: [] },
+    { kind: 'clip', desc: 'Lil Durk in a cell', tags: ['cell'], people: [{ name: 'Lil Durk' }] },
+  ];
+  const cells = { name: 'Inside a cell', match: ['bunk', 'cell door', 'small cell'], need: 10 };
+  assert.equal(sceneHeld(cells, assets), 2);
+  assert.equal(sceneHeld({ match: ['bunk in the cell'] }, assets), 1); // the words, not the exact phrase
+  assert.deepEqual(scenesToFetch([cells, { name: 'Steel doors', match: ['cell door'], need: 1 }], assets, {}).map((s) => [s.name, s.have]), [['Inside a cell', 2]]);
+  assert.equal(scenesToFetch([cells], assets, { 'inside-a-cell': { fetched: new Date().toISOString().slice(0, 10) } }).length, 0);
+});
