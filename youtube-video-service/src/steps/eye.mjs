@@ -8,10 +8,13 @@ import { ask } from './cover.mjs';
 
 export const EYE_SYSTEM = `You check shots from a footage library, three frames per shot with its yellow number. They play silently under a narrator, a Black
 American man who is heard and never seen. Report only shots that cannot be used:
-"talker": a person speaking to the camera, to an interviewer or into a microphone, so a viewer would take them for the narrator
+"talker": ONLY an interview or presenter shot: one person facing the viewer (or an interviewer right beside the camera) and talking to them,
+  usually framed from the chest up. NOT a talker: people talking with each other, a judge, lawyer, witness or defendant in court, a rapper or singer
+  performing (also with a microphone), someone on a phone, a crowd, anybody not addressing the viewer
 "blurry": so blurred, dark or tightly cropped that a viewer cannot tell what it shows
-"subtitles": subtitles or large captions burnt into the picture (a small station logo is fine)
+"subtitles": lines of what somebody says written across the picture (a station logo, a name bar or a news headline banner is fine)
 "unusable": a title card, a text graphic, a photo inside a frame or border, a cartoon or an AI-made picture
+When in doubt, leave the shot in.
 Answer with JSON only: {"bad":[{"n":"1","why":"talker"}]}`;
 
 const WHY = new Set(['talker', 'blurry', 'subtitles', 'unusable']);
